@@ -86,7 +86,7 @@ T64_CURL_IP=$(nslookup tomato64.org/files | $AWK '/Address/ {print $3}' | head -
 # 5. AUTOMATED PARTITION MEMORY PROTECTION AUDIT
 log_security_event "Initiating strict USB hardware partition dependency audit..."
 
-# Force-enable USB and Storage Services in NVRAM if turned off
+# Force-enable USB and Storage Services in NVRAM if turned off isolated runtime fallback and safety gate
 USB_CHANGED=0
 if [ "$($NVRAM get usb_enable)" != "1" ]; then $NVRAM set usb_enable=1; USB_CHANGED=1; fi
 if [ "$($NVRAM get usb_storage)" != "1" ]; then $NVRAM set usb_storage=1; USB_CHANGED=1; fi
