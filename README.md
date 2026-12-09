@@ -1,80 +1,109 @@
-Note this script is Untested WIP (Work In Progress) and will likely brick your router. May have security implications and is only a proof of concept DO NOT USE IN CURRRENT FORM OR PRODUCTION ENVIORNMENT!!!!
+UNTESTED WORK IN PROGRESS DO NOT USE IF YOU ARE UNWILLING TO EXCEPT RISK OF TOTAL LOSS OF EQUIPMENT!!!
+FTAA — Universal Hardened Auto-Upgrader for FreshTomato & Tomato64
 
-Use of this auto upgrader requires a usb port on your router and a known working usb flash drive!
+FTAA (FTAA.sh) is a zero-dependency, POSIX-compliant shell upgrader designed for routers running FreshTomato (ARM and MIPS) and Tomato64 (x86_64, ARM64, Raspberry Pi 4/5, Banana Pi BPI-R3, GL.iNet GL-MT6000, and Broadcom bcm53xx).
+It automatically detects your firmware family, hardware target, SDK, and release channel, verifies cryptographic hashes before touching flash memory, creates pre-upgrade NVRAM and bootloader backups on external storage, and supports safe dry-run testing.
 
-#CURRENT STATUS: UNTESTED BETA DO NOT USE MAY BRICK YOUR ROUTER! 
+Key Features
 
-# FreshTomatoAutoUpgrader 2026 or Higher Versions ONLY!!!
-FrestTomatoAutoUpgrade
-# Universal Hardened Auto-Upgrader for Tomato64 & FreshTomato
+• Automatic Platform & Target Detection: Identifies FreshTomato (freshtomato-arm / freshtomato-mips) vs. Tomato64 (Releases / Nightly), matching your exact board, sub-architecture (x86_64_v1, x86_64_v2), SDK (K26ARM, ARM_NG, K26RT-N, K26RT-AC), and build variant (AIO, VPN, Mini, Max, etc.).
+• Pre-Upgrade Backups (ftaa_backups/): Automatically saves native NVRAM .cfg configuration backups, key-value NVRAM dumps, Tomato64 file-backed /nvram archives, and raw nvram / cfe bootloader MTD partitions (on Broadcom boards) before flashing.
+• Cryptographic & DNS Integrity: Verifies SHA256SUM / sha256.txt (with MD5SUM fallback on older FreshTomato releases) and compares local DNS resolution against a 8.8.8.8 canary before downloading.
+• BusyBox-Universal Portability: Built strictly with POSIX sh (ash) and standard awk constructs—works across all BusyBox versions and FAT32, exFAT, NTFS, or ext4 USB drives without requiring chmod +x.
+• Persistent Multi-Target Logging: Captures existing FTAA syslog entries and writes timestamped audit logs directly to ftaa_upgrader.log on your external storage drive alongside syslog and SSH console output.
 
-A low-footprint, zero-dependency, automated deployment script written in POSIX-compliant shell for FreshTomato routers (ARM and MIPS). Designed to be ran via the built-in system scheduler once every 24 hours to automatically maintain network security patches without manual intervention.
+Prerequisites
 
-## Architectural Safeguards
+1. External Read-Write Storage: A USB flash drive, SD card, or secondary partition mounted under /tmp/mnt/*, /mnt/*, /media/*, or /opt with at least 250 MB (256000 KB) of free space.
+2. Router Firmware: FreshTomato (ARM or MIPS) or Tomato64 (x86_64, ARM64, or bcm53xx).
 
-
-
-A zero-trust, automated public Proof-of-Concept upgrade script built specifically for routers running FreshTomato (32-bit MIPS/ARM) and Tomato64 (ARM64/x86_64). 
-
-## Security & Hardening Architecture
-
-This script implements robust mitigation layers to eliminate path injection vulnerabilities, man-in-the-middle exploits, and hardware bricking without modifying the firmware.
-
-*   **Enforced TLS Verification:** Bypasses unsafe `-k` or `--insecure` parameters. The upgrade engine explicitly maps transfers through the router's read-only root certificate store (`/etc/ssl/certs/ca-certificates.crt`).
-*   **Dynamic Multi-Server Cross-Routing:** Natively detects system architecture using `uname -m`. It targets the proper endpoint structures automatically—routing legacy hardware to `freshtomato.org/downloads/` and modern 64-bit boards to the `tomato64.org/files/` layout.
-*   **Anti-Poisoning DNS Canary Filter:** Cross-references internal lookups with independent public resolvers (Google `8.8.8.8`) before running remote queries. Execution drops instantly if local cache anomalies or DNS manipulation are detected.
-*   **`HDR0` Structural Integrity Auditing:** Inspects the first 4 uncompressed bytes of the extracted firmware binary to verify the presence of the mandatory Broadcom/MediaTek `HDR0` signature before initiating flash operations.
-*   **Metadata Boundary Boundary Matches:** Evaluates structural byte limits encoded within the file headers against the physical storage footprint, completely eliminating partial download execution attempts.
-*   **Absolute Path Execution Sandboxing:** Binds execution commands to explicit system locations (e.g., `/usr/bin/curl`, `/bin/grep`), neutralizing variable runtime overrides.
-
-*   # INSTALLATION INSTRUCTIONS:
-# 1. Log into your router's Web GUI (e.g., http://192.168.1.1)
-# 2. In the left-hand sidebar menu, navigate to: 
-#    Administration -> Scheduler
-# 3. Scroll down to the "Custom Commands" or "Cron" settings section.
-# 4. Paste this entire code block into the command entry text field.
-# 5. Set your preferred execution intervals (e.g., Daily at 03:00 AM).
-# 6. Click "Save" at the bottom of the page to apply the schedule.
-#
-# FILESYSTEM PLACEMENT REQUIREMENTS:
-# * The main "FTAA.sh" script MUST be saved on the ROOT folder of your 
-#   physically attached USB drive (e.g., /tmp/mnt/sda1/FTAA.sh)
-
-## How to Test via Simulation Mode USB FLASH DRIVE REQUIRED IN ALL CASES!!!
-
-By default, the script ships with **`SIMULATION_MODE=1`** enabled at the top of the file. This allows safe runtime testing across any target environment.
-
-1. Copy the full script and place it in the root folder of your USB FLASH DRIVE FTAA.sh
-2. In the router Web GUI, navigate to **Status > Logs** or open your favorite syslog tail viewer via SSH (`logread -f`).
-3. Run the script manually over an SSH session or via **Tools > System Commands**.
-4. Check the logs. A successful pass will output:
-   `FTAA_SECURE_UPGRADER [STATUS] DRY-RUN SUCCESSFUL: Payload verified authentic. Flashing skipped...`
-5. Once verified, change `SIMULATION_MODE=0` inside the script wrapper to arm live deployment automation.
+Installation
 
 
-## Installation via GUI Scheduler
+1. Save FTAA.sh to Your External Storage
 
-1. Access your router's user dashboard via your browser.
-2. Navigate to **Administration** ➔ **Scheduler**. The Schedular script only!!!
-3. Under the **Custom Script** parameter interface, click **Enabled**.
-4. Configure the temporal constraints to run once daily (e.g., set to an obscure time window like `Every Day` at `04:19 AM`). 
-5. Copy the minified shell code block directly into the large textual command layout parameter box.
-6. Click **Save** at the interface footer.
+Save the complete FTAA.sh script to the root directory of your mounted external drive (for example, /tmp/mnt/USB/FTAA.sh or /mnt/USB/FTAA.sh).
+Windows Users: Ensure the file uses Unix (LF) line endings rather than Windows (CRLF). If needed, run the following command once over SSH:
+sh
+sed -i 's/\r$//' /tmp/mnt/*/FTAA.sh
+Use code with caution.
 
----
+2. Run a Dry-Run Test First (Recommended)
 
-## ⚠️ LEGAL DISCLAIMER & LIABILITY LIMITATION
+By default, SIMULATION_MODE=1 is enabled at the top of FTAA.sh. This runs the full discovery, download, checksum check, .zip extraction, and backup workflow without writing to firmware flash.
+Connect to your router via SSH and run:
+sh
+sh -n /tmp/mnt/*/FTAA.sh
+sh /tmp/mnt/*/FTAA.sh
+Use code with caution.
+(Replace /tmp/mnt/* with /mnt/* if your build mounts USB drives under /mnt.)
+Inspect the log file on your USB drive to verify your board, version, and backups resolved properly:
+sh
+cat /tmp/mnt/*/ftaa_upgrader.log
+ls -lh /tmp/mnt/*/ftaa_backups/
+Use code with caution.
 
-### 1. AS-IS / WORK IN PROGRESS STATUS
-**THIS UTILITY IS COMPREHENSIVELY PROVIDED "AS IS" AND IS CONFIGURED PRIMARILY AS A PRIVATE WORK CONTEXT PROTOTYPE.** While the script contains robust fallback architectures, it has not undergone extensive, multi-tier device matrix testing across every historical Broadcom variant. It is fundamentally intended as a personal file and is **NOT RECOMMENDED FOR UNMODIFIED GENERAL PUBLIC PRODUCTION DEPLOYMENTS**. Extensive source code audits and environment-specific variations must be applied by any party choosing to execute it.
+3. Enable Live Upgrades
 
-### 2. RISK ACKNOWLEDGEMENT & PROPERTY INTEGRITY
-Automated firmware flashes over system memory blocks carry implicit operational hazards. By utilizing, copying, downloading, or deploying this script onto any network routing hardware, you explicitly acknowledge that:
-* Low-level command writes bypass specific interface visual warnings.
-* Scrambled or outdated local `NVRAM` tables may occasionally trigger manual clearing parameters (hard hardware resets) to re-establish post-flash stable states.
-* Power interruptions or server structural metadata mutations mid-stream could result in total system block degradation (commonly referred to as "bricking").
+Once your dry-run succeeds cleanly, open FTAA.sh and change line 12 from:
+sh
+SIMULATION_MODE=1
+Use code with caution.
+to:
+sh
+SIMULATION_MODE=0
+Use code with caution.
 
-### 3. EXCLUSION OF LIABILITY & DAMAGES
-IN NO EVENT SHALL THE AUTHOR, CONTRIBUTOR, OR REPOSITORY OWNER BE HELD LIABLE TO YOU OR ANY THIRD PARTY FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, HARWARE PROPERTY BREACHES, DATA CORRUPTION, SYSTEM DOWNTIME, LOSS OF PROFITS, BUSINESS DISRUPTION, OR RECOVERY SERVICE FEES) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE) ARISING IN ANY WAY OUT OF THE USE OF OR INABILITY TO USE THIS UTILITY, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE. 
+Automating via the Web GUI Scheduler
 
-**IF YOU CHOOSE TO DISTRIBUTE OR MODIFY THIS LOGIC PUBLICLY, YOU ASSUME ENTIRE AND EXCLUSIVE OPERATIONAL RESPONSIBILITY FOR THE RESULTING OUTCOMES.**
+To run FTAA.sh automatically on a schedule (for example, once a week at 3:30 AM):
+1. Log in to your router's Web GUI and go to Administration > Scheduler.
+2. Enable an unused custom schedule slot (e.g., Custom 1).
+3. Choose your preferred time and day(s).
+4. Paste the Scheduler Script (ScheduleScriptFTAA) into the command box:sh
+#!/bin/sh
+export PATH="/usr/sbin:/usr/bin:/sbin:/bin:/opt/sbin:/opt/bin"
+
+IFS='
+'
+for RAW_MNT in $(awk '$4 ~ /(^|,)rw(,|$)/ && $2 ~ /^\/(tmp\/mnt\/|mnt\/|media\/|opt$)/ {print $2}' /proc/mounts); do
+    MNT=$(awk -v r="$RAW_MNT" 'BEGIN { gsub(/\\040/, " ", r); print r }')
+    [ -d "$MNT" ] || continue
+    if [ -f "$MNT/FTAA.sh" ]; then
+        /bin/sh "$MNT/FTAA.sh"
+        exit $?
+    fi
+done
+
+if command -v logger >/dev/null 2>&1; then
+    logger -t "FTAA_SCHEDULER" "ERROR: FTAA.sh not found on any active external read-write mount." 2>/dev/null || true
+fi
+printf '[FTAA_SCHEDULER] ERROR: FTAA.sh not found on any active external read-write mount.\n'
+exit 1
+Use code with caution.
+5. Click Save at the bottom of the page.
+
+Configuration Options (FTAA.sh)
+
+
+Variable	Default	Description
+SIMULATION_MODE
+	1	1 = Dry-run mode (downloads, verifies, and backs up without flashing). 0 = Live flash and reboot.
+DNS_CANARY
+	"8.8.8.8"	Public DNS resolver used to cross-check domain resolution against DNS hijacking.
+MIN_FREE_KB
+	256000	Minimum free space in KB required on the external storage drive (256000 = ~250 MB).
+LOG_TAG
+	"FTAA_UPGRADER"	Tag prefix used for syslog and ftaa_upgrader.log entries.
+
+
+Files Created on Your USB Drive
+
+• ftaa_upgrader.log — Persistent audit log of all upgrade checks, hash verifications, and errors.
+• ftaa_backups/ — Timestamped pre-upgrade NVRAM (.cfg / .txt / .tar.gz) and CFE bootloader (.bin) backups.
+• ftaa_tmp/ & ftaa_lock/ — Temporary workspace and atomic PID lock directory (automatically cleaned up on exit).
+
+Safety Notes
+
+• Power Stability: Always keep your router connected to a reliable power source or UPS during scheduled upgrade windows.
+• Major Release Notes: Check FreshTomato or Tomato64 release announcements before major version jumps in case a specific release requires a manual NVRAM erase after upgrading.
