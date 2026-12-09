@@ -1,4 +1,5 @@
 FTAA - Universal Hardened Auto-Upgrader for FreshTomato & Tomato64
+WORK IN PROGRESS DO NOT USE IF YOU ARE WILLING TO ACCEPT TOTAL LOSS!!!!
 ==================================================================
 
 FTAA (FTAA.sh) is a zero-dependency, POSIX-compliant shell upgrader for routers running FreshTomato (ARM and MIPS) and Tomato64 (x86_64, ARM64, Raspberry Pi 4/5, Banana Pi BPI-R3, GL.iNet GL-MT6000, and Broadcom bcm53xx).
