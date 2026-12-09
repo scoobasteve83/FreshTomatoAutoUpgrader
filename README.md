@@ -53,25 +53,7 @@ To run FTAA.sh automatically on a schedule (for example, once a week at 3:30 AM)
 3. Choose your preferred time and days.
 4. Paste the Scheduler Script below into the command box:
 
-#!/bin/sh
-export PATH="/usr/sbin:/usr/bin:/sbin:/bin:/opt/sbin:/opt/bin"
-
-IFS='
-'
-for RAW_MNT in $(awk '$4 ~ /(^|,)rw(,|$)/ && $2 ~ /^\/(tmp\/mnt\/|mnt\/|media\/|opt$)/ {print $2}' /proc/mounts); do
-    MNT=$(awk -v r="$RAW_MNT" 'BEGIN { gsub(/\\040/, " ", r); print r }')
-    [ -d "$MNT" ] || continue
-    if [ -f "$MNT/FTAA.sh" ]; then
-        /bin/sh "$MNT/FTAA.sh"
-        exit $?
-    fi
-done
-
-if command -v logger >/dev/null 2>&1; then
-    logger -t "FTAA_SCHEDULER" "ERROR: FTAA.sh not found on any active external read-write mount." 2>/dev/null || true
-fi
-printf '[FTAA_SCHEDULER] ERROR: FTAA.sh not found on any active external read-write mount.\n'
-exit 1
+(https://github.com/scoobasteve83/FreshTomatoAutoUpgrader/blob/main/ScheduleScriptFTAA)
 
 5. Click Save at the bottom of the page.
 
