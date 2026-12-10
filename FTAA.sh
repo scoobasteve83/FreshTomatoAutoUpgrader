@@ -6,7 +6,7 @@
 #   - Tomato64 (x86_64, ARM64, Broadcom bcm53xx -> .tzst / .trx / .bin)
 #   - Pre-Upgrade Native NVRAM & CFE Bootloader Backups
 # ==============================================================================
-#UNTESTED DO NOT USE IT MAY BREAK YOUR ROUTER!!!!
+# UNTESTED DO NOT USE IT MAY BREAK YOUR ROUTER!!!!
 
 export PATH="/usr/sbin:/usr/bin:/sbin:/bin:/opt/sbin:/opt/bin"
 
@@ -14,7 +14,7 @@ SIMULATION_MODE=1
 DNS_CANARY="8.8.8.8"
 MIN_FREE_KB=256000  # Require at least 250 MB free on external USB/storage
 LOG_TAG="FTAA_UPGRADER"
-LOG_FILE=""         # Auto-assigned to $BEST_MNT/ftaa_upgrader.log in Section 2
+LOG_FILE=""         # Auto-assigned to $BEST_MNT/ftaa_upgrader.log below
 
 log_msg() {
     LOG_MSG_TEXT="$1"
@@ -28,6 +28,7 @@ log_msg() {
     fi
     printf '[%s] %s\n' "$LOG_TAG" "$LOG_MSG_TEXT"
 }
+
 # ------------------------------------------------------------------------------
 # STEP 1: Dynamic External Storage Discovery via /proc/mounts (Excludes /jffs)
 # ------------------------------------------------------------------------------
@@ -35,16 +36,16 @@ BEST_MNT=""
 BEST_FREE=0
 
 while read -r DEV RAW_MNT FSTYPE OPTS REST; do
-    MNT=$(awk -v r="$RAW_MNT" 'BEGIN { gsub(/\\040/, " ", r); print r }')
+    MNT=$(printf '%s\n' "$RAW_MNT" | sed 's/\\040/ /g')
     case "$MNT" in
         /tmp/mnt/*|/mnt/*|/media/*|/opt)
             [ -d "$MNT" ] || continue
-            awk -v o="$OPTS" 'BEGIN { exit !(o ~ /(^|,)rw(,|$)/) }' || continue
+            OPTS="$OPTS" awk 'BEGIN { o = ENVIRON["OPTS"]; exit !(o ~ /(^|,)rw(,|$)/) }' || continue
             AVAIL=$(df -k "$MNT" 2>/dev/null | awk 'END { if (NF >= 4) print $(NF-2) }')
             case "$AVAIL" in
                 ''|*[!0-9]*) continue ;;
             esac
-            if awk -v v="$AVAIL" 'BEGIN { exit !(length(v) > 9) }'; then
+            if AVAIL="$AVAIL" awk 'BEGIN { exit !(length(ENVIRON["AVAIL"]) > 9) }'; then
                 AVAIL=1000000000
             fi
             if [ "$AVAIL" -gt "$BEST_FREE" ]; then
@@ -131,7 +132,7 @@ verify_dns() {
     TARGET_HOST="$1"
     if command -v nslookup >/dev/null 2>&1; then
         LOCAL_IPS=$(nslookup "$TARGET_HOST" 2>/dev/null | awk '
-            BEGIN { addr_blocks = 0; in_server = 0 }
+            BEGIN { in_server = 0 }
             /^Server:/ { in_server = 1; next }
             /^Name:/ { in_server = 0; next }
             /^Address/ {
@@ -142,7 +143,7 @@ verify_dns() {
             }
         ')
         CANARY_IPS=$(nslookup "$TARGET_HOST" "$DNS_CANARY" 2>/dev/null | awk '
-            BEGIN { addr_blocks = 0; in_server = 0 }
+            BEGIN { in_server = 0 }
             /^Server:/ { in_server = 1; next }
             /^Name:/ { in_server = 0; next }
             /^Address/ {
@@ -231,7 +232,7 @@ OS_RELEASE=$(cat /etc/os-release 2>/dev/null)
 UPGRADE_BIN=$(command -v upgrade 2>/dev/null)
 MTD_BIN=$(command -v mtd-write 2>/dev/null)
 
-if awk -v s="$OS_VER $OS_RELEASE" 'BEGIN { exit !index(tolower(s), "tomato64") }' || [ -n "$UPGRADE_BIN" ]; then
+if RAW_OS="$OS_VER $OS_RELEASE" awk 'BEGIN { exit !index(tolower(ENVIRON["RAW_OS"]), "tomato64") }' || [ -n "$UPGRADE_BIN" ]; then
     FW_FAMILY="TOMATO64"
 elif [ -n "$MTD_BIN" ]; then
     FW_FAMILY="FRESHTOMATO"
@@ -246,7 +247,7 @@ log_msg "System detected -> OS: $FW_FAMILY | Arch: $ARCH | Model: ${MODEL_NAME:-
 # STEP 3.5: Pre-Upgrade Native NVRAM & Bootloader Backup (OS-Aware)
 # ------------------------------------------------------------------------------
 backup_system() {
-    SAFE_MODEL=$(awk -v s="${MODEL_NAME:-$ARCH}" 'BEGIN { gsub(/[^A-Za-z0-9_-]/, "_", s); gsub(/__+/, "_", s); gsub(/^_|_$/, "", s); print (s == "" ? "router" : s) }')
+    SAFE_MODEL=$(RAW_MOD="${MODEL_NAME:-$ARCH}" awk 'BEGIN { s = ENVIRON["RAW_MOD"]; gsub(/[^A-Za-z0-9_-]/, "_", s); gsub(/__+/, "_", s); gsub(/^_|_$/, "", s); print (s == "" ? "router" : s) }')
     STAMP=$(date +"%Y%m%d-%H%M%S" 2>/dev/null) || STAMP="nodate"
     [ -z "$STAMP" ] && STAMP="nodate"
     NVRAM_CFG="$BACKUP_DIR/backup_${SAFE_MODEL}_${STAMP}_nvram.cfg"
@@ -331,11 +332,11 @@ backup_system() {
     fi
 }
 # ------------------------------------------------------------------------------
-# STEP 4A: Tomato64 Pipeline - Board & Channel Setup
+# STEP 4A: Tomato64 Pipeline (files -> Releases OR Nightly)
 # ------------------------------------------------------------------------------
 run_tomato64() {
     [ -z "$UPGRADE_BIN" ] && { log_msg "ERROR: Tomato64 upgrade binary not found."; exit 1; }
-    T64_DOMAIN=$(printf 'tomato64.org')
+    T64_DOMAIN=$(printf '%s.%s' "tomato64" "org")
     verify_dns "$T64_DOMAIN"
 
     T64_ROOT="https://${T64_DOMAIN}/files"
@@ -348,24 +349,24 @@ run_tomato64() {
 
     BOARDS=$(awk '{
         line=$0
-        while (match(line, /href=["\047][^"\047<>?]+(\/)?["\047]/)) {
+        while (match(line, /href="[^"<>?]+(\/)?"/)) {
             h=substr(line, RSTART+6, RLENGTH-7)
-            sub("[/]$", "", h)
-            sub(".*/", "", h)
+            gsub(/\/$/, "", h)
+            gsub(/.*\//, "", h)
             if (h != "" && h != "." && h != ".." && h != "files" && index(h, ".") == 0) print h
             line=substr(line, RSTART+RLENGTH)
         }
     }' "$ROOT_HTML" | sort -u)
 
-    BOARD_HINT=$(awk -F'=' '/^TOMATO64_BOARD=/ {gsub(/["\047]/,"",$2); print $2}' /etc/os-release 2>/dev/null)
+    BOARD_HINT=$(awk -F'=' '/^TOMATO64_BOARD=/ {gsub(/"/,"",$2); print $2}' /etc/os-release 2>/dev/null)
     [ -z "$BOARD_HINT" ] && BOARD_HINT="$MODEL_NAME"
 
-    HINT_NORM=$(awk -v s="$BOARD_HINT" 'BEGIN { gsub(/[^A-Za-z0-9]/, "", s); print toupper(s) }')
+    HINT_NORM=$(RAW_HINT="$BOARD_HINT" awk 'BEGIN { s = ENVIRON["RAW_HINT"]; gsub(/[^A-Za-z0-9]/, "", s); print toupper(s) }')
     BOARD_DIR=""
     if [ -n "$HINT_NORM" ]; then
         for B in $BOARDS; do
-            B_NORM=$(awk -v s="$B" 'BEGIN { gsub(/[^A-Za-z0-9]/, "", s); print toupper(s) }')
-            if [ "$B_NORM" = "$HINT_NORM" ] || awk -v b="$B_NORM" -v h="$HINT_NORM" 'BEGIN { exit !(length(h) >= 4 && length(b) >= 4 && (index(b, h) || index(h, b))) }'; then
+            B_NORM=$(RAW_B="$B" awk 'BEGIN { s = ENVIRON["RAW_B"]; gsub(/[^A-Za-z0-9]/, "", s); print toupper(s) }')
+            if [ "$B_NORM" = "$HINT_NORM" ] || B_CHK="$B_NORM" H_CHK="$HINT_NORM" awk 'BEGIN { b = ENVIRON["B_CHK"]; h = ENVIRON["H_CHK"]; exit !(length(h) >= 4 && length(b) >= 4 && (index(b, h) || index(h, b))) }'; then
                 BOARD_DIR="$B"
                 break
             fi
@@ -384,9 +385,9 @@ run_tomato64() {
             x86_64)  BOARD_DIR=$(printf '%s\n' "$BOARDS" | awk 'tolower($0) == "x86_64" {print; exit}') ;;
             aarch64) BOARD_DIR=$(printf '%s\n' "$BOARDS" | awk 'tolower($0) ~ /^(arm64|aarch64)/ {print; exit}') ;;
             armv7l)
-                MODEL_SHORT=$(awk -v s="$MODEL_NAME" 'BEGIN { n=split(s, a, " "); m=a[n]; gsub(/[^A-Za-z0-9]/, "", m); print toupper(m) }')
+                MODEL_SHORT=$(RAW_MOD="$MODEL_NAME" awk 'BEGIN { n=split(ENVIRON["RAW_MOD"], a, " "); m=a[n]; gsub(/[^A-Za-z0-9]/, "", m); print toupper(m) }')
                 if [ -n "$MODEL_SHORT" ]; then
-                    BOARD_DIR=$(printf '%s\n' "$BOARDS" | awk -v m="$MODEL_SHORT" 'length(m) > 0 && index(toupper($0), m) {print; exit}')
+                    BOARD_DIR=$(printf '%s\n' "$BOARDS" | M_SHORT="$MODEL_SHORT" awk 'BEGIN { m = ENVIRON["M_SHORT"] } length(m) > 0 && index(toupper($0), m) {print; exit}')
                 fi
                 ;;
         esac
@@ -397,14 +398,13 @@ run_tomato64() {
         exit 1
     fi
 
-    if awk -v s="$OS_VER $OS_RELEASE" 'BEGIN { exit !(tolower(s) ~ /(nightly|-[0-9]{2}-[0-9]{2}-20[0-9]{2}|20[0-9]{6})/) }'; then
+    if RAW_OS="$OS_VER $OS_RELEASE" awk 'BEGIN { exit !(tolower(ENVIRON["RAW_OS"]) ~ /(nightly|-[0-9][0-9]-[0-9][0-9]-20[0-9][0-9]|20[0-9][0-9][0-9][0-9][0-9][0-9])/) }'; then
         T64_CHANNEL="Nightly"
     else
         T64_CHANNEL="Releases"
     fi
 
     log_msg "Tomato64 Board: $BOARD_DIR | Locked Channel: $T64_CHANNEL"
-
     if [ "$T64_CHANNEL" = "Nightly" ]; then
         CHAN_URL="$T64_ROOT/$BOARD_DIR/Nightly"
         CHAN_HTML="$WORK_DIR/t64_nightly.html"
@@ -412,9 +412,9 @@ run_tomato64() {
 
         LATEST_NIGHTLY=$(awk '{
             line=$0
-            while (match(line, /href=["\047][^"\047<>?]*[0-9]{2}-[0-9]{2}-20[2-9][0-9](\/)?["\047]/)) {
+            while (match(line, /href="[^"<>?]*[0-9][0-9]-[0-9][0-9]-20[2-9][0-9](\/)?"/)) {
                 seg=substr(line, RSTART, RLENGTH)
-                if (match(seg, /[0-9]{2}-[0-9]{2}-20[2-9][0-9]/)) print substr(seg, RSTART, RLENGTH)
+                if (match(seg, /[0-9][0-9]-[0-9][0-9]-20[2-9][0-9]/)) print substr(seg, RSTART, RLENGTH)
                 line=substr(line, RSTART+RLENGTH)
             }
         }' "$CHAN_HTML" | sort -u | awk -F'-' '{print $3$1$2 " " $0}' | sort -n | tail -n1 | awk '{print $2}')
@@ -424,7 +424,7 @@ run_tomato64() {
             exit 1
         fi
 
-        if awk -v s="$OS_VER $OS_RELEASE" -v n="$LATEST_NIGHTLY" 'BEGIN { exit !(length(n) > 0 && index(s, n)) }'; then
+        if RAW_OS="$OS_VER $OS_RELEASE" N_STR="$LATEST_NIGHTLY" awk 'BEGIN { n = ENVIRON["N_STR"]; exit !(length(n) > 0 && index(ENVIRON["RAW_OS"], n)) }'; then
             log_msg "Tomato64 Nightly is already up to date ($LATEST_NIGHTLY)."
             exit 0
         fi
@@ -438,7 +438,7 @@ run_tomato64() {
 
         LATEST_YEAR=$(awk '{
             line=$0
-            while (match(line, /href=["\047][^"\047<>?]*20[2-9][0-9](\/)?["\047]/)) {
+            while (match(line, /href="[^"<>?]*20[2-9][0-9](\/)?"/)) {
                 seg=substr(line, RSTART, RLENGTH)
                 if (match(seg, /20[2-9][0-9]/)) print substr(seg, RSTART, 4)
                 line=substr(line, RSTART+RLENGTH)
@@ -450,22 +450,26 @@ run_tomato64() {
         YEAR_HTML="$WORK_DIR/t64_vers.html"
         fetch_url "$YEAR_URL/" "$YEAR_HTML" || { log_msg "ERROR: Could not list $YEAR_URL/."; exit 1; }
 
-        LATEST_REL=$(awk -v yr="$LATEST_YEAR" '{
-            line=$0
-            pat="href=[\"\047][^\"\047<>?]*" yr "[.][0-9]+([.][0-9]+)?[/]?[\"\047]"
-            while (match(line, pat)) {
-                seg=substr(line, RSTART, RLENGTH)
-                vpat=yr "[.][0-9]+([.][0-9]+)?"
-                if (match(seg, vpat)) print substr(seg, RSTART, RLENGTH)
-                line=substr(line, RSTART+RLENGTH)
+        LATEST_REL=$(YR_STR="$LATEST_YEAR" awk '
+            BEGIN { yr = ENVIRON["YR_STR"] }
+            {
+                line=$0
+                while (match(line, /href="[^"<>?]*20[2-9][0-9]\.[0-9]+(\.[0-9]+)?(\/)?"/)) {
+                    seg=substr(line, RSTART, RLENGTH)
+                    if (match(seg, /20[2-9][0-9]\.[0-9]+(\.[0-9]+)?/)) {
+                        val=substr(seg, RSTART, RLENGTH)
+                        if (index(val, yr ".") == 1) print val
+                    }
+                    line=substr(line, RSTART+RLENGTH)
+                }
             }
-        }' "$YEAR_HTML" | sort -u | awk -F'.' '{printf "%04d%04d%04d %s\n", $1, $2, $3, $0}' | sort -n | tail -n1 | awk '{print $2}')
+        ' "$YEAR_HTML" | sort -u | awk -F'.' '{printf "%04d%04d%04d %s\n", $1, $2, $3, $0}' | sort -n | tail -n1 | awk '{print $2}')
         [ -z "$LATEST_REL" ] && { log_msg "ERROR: Could not parse release version at $YEAR_URL/."; exit 1; }
 
-        CUR_VER=$(awk -v s="$OS_VER" 'BEGIN { if (match(s, /20[0-9][0-9][.][0-9]+([.][0-9]+)?/)) print substr(s, RSTART, RLENGTH) }')
+        CUR_VER=$(RAW_OS="$OS_VER" awk 'BEGIN { s = ENVIRON["RAW_OS"]; if (match(s, /20[0-9][0-9]\.[0-9]+(\.[0-9]+)?/)) print substr(s, RSTART, RLENGTH) }')
         if [ -n "$CUR_VER" ]; then
-            IS_NEWER=$(awk -v c="$CUR_VER" -v l="$LATEST_REL" 'BEGIN {
-                split(c, a, "."); split(l, b, ".");
+            IS_NEWER=$(C_VER="$CUR_VER" L_VER="$LATEST_REL" awk 'BEGIN {
+                split(ENVIRON["C_VER"], a, "."); split(ENVIRON["L_VER"], b, ".");
                 cv = a[1]*10000 + a[2]*100 + a[3];
                 lv = b[1]*10000 + b[2]*100 + b[3];
                 print (lv > cv) ? "1" : "0";
@@ -493,16 +497,16 @@ run_tomato64() {
 
     SUB_ARCH=""
     if [ "$BOARD_DIR" = "x86_64" ]; then
-        if awk -v s="$OS_VER $OS_RELEASE" 'BEGIN { exit !index(s, "x86_64_v2") }'; then
+        if RAW_OS="$OS_VER $OS_RELEASE" awk 'BEGIN { exit !index(ENVIRON["RAW_OS"], "x86_64_v2") }'; then
             SUB_ARCH="x86_64_v2"
-        elif awk -v s="$OS_VER $OS_RELEASE" 'BEGIN { exit !index(s, "x86_64_v1") }'; then
+        elif RAW_OS="$OS_VER $OS_RELEASE" awk 'BEGIN { exit !index(ENVIRON["RAW_OS"], "x86_64_v1") }'; then
             SUB_ARCH="x86_64_v1"
         fi
     fi
 
     FW_NAME=""
     if [ -n "$SUB_ARCH" ]; then
-        FW_NAME=$(printf '%s\n' "$T64_FILES" | awk -v sa="$SUB_ARCH" 'length(sa) > 0 && index($0, sa) && index($0, "-update.tzst") {print; exit}')
+        FW_NAME=$(printf '%s\n' "$T64_FILES" | SA_STR="$SUB_ARCH" awk 'BEGIN { sa = ENVIRON["SA_STR"] } length(sa) > 0 && index($0, sa) && index($0, "-update.tzst") {print; exit}')
     fi
     [ -z "$FW_NAME" ] && FW_NAME=$(printf '%s\n' "$T64_FILES" | awk 'index($0, "-update.tzst") {print; exit}')
     [ -z "$FW_NAME" ] && FW_NAME=$(printf '%s\n' "$T64_FILES" | awk 'index($0, "sysupgrade") && /\.trx$/ {print; exit}')
@@ -519,10 +523,10 @@ run_tomato64() {
 
     EXPECTED_SHA=""
     if fetch_url "$BUILD_URL/sha256.txt" "$WORK_DIR/sha256.txt"; then
-        EXPECTED_SHA=$(awk -v f="$FW_NAME" 'length(f) > 0 && index($0, f) {print tolower($1); exit}' "$WORK_DIR/sha256.txt")
+        EXPECTED_SHA=$(F_STR="$FW_NAME" awk 'BEGIN { f = ENVIRON["F_STR"] } length(f) > 0 && index($0, f) && length($1) == 64 && $1 ~ /^[0-9a-fA-F]+$/ {print tolower($1); exit}' "$WORK_DIR/sha256.txt")
     fi
     if [ -z "$EXPECTED_SHA" ] && fetch_url "$BUILD_URL/${FW_NAME}.sha256" "$WORK_DIR/fw.sha256"; then
-        EXPECTED_SHA=$(awk '{print tolower($1); exit}' "$WORK_DIR/fw.sha256")
+        EXPECTED_SHA=$(awk 'length($1) == 64 && $1 ~ /^[0-9a-fA-F]+$/ {print tolower($1); exit}' "$WORK_DIR/fw.sha256")
     fi
 
     ACTUAL_SHA=$(sha256sum "$FW_FILE" | awk '{print tolower($1)}')
@@ -548,21 +552,20 @@ run_tomato64() {
         fi
     fi
 }
-
 # ------------------------------------------------------------------------------
-# STEP 4B: FreshTomato Pipeline - Branch & Version Check
+# STEP 4B: FreshTomato Pipeline (STRICTLY freshtomato-arm OR freshtomato-mips)
 # ------------------------------------------------------------------------------
 run_freshtomato() {
-    FT_DOMAIN=$(printf 'freshtomato.org')
+    FT_DOMAIN=$(printf '%s.%s' "freshtomato" "org")
     verify_dns "$FT_DOMAIN"
 
-    CUR_VER=$(awk -v s="$OS_VER" 'BEGIN { if (match(s, /20[0-9][0-9][.][0-9]+/)) print substr(s, RSTART, RLENGTH) }')
+    CUR_VER=$(RAW_OS="$OS_VER" awk 'BEGIN { s = ENVIRON["RAW_OS"]; if (match(s, /20[0-9][0-9]\.[0-9]+/)) print substr(s, RSTART, RLENGTH) }')
     [ -z "$CUR_VER" ] && CUR_VER=$(printf '%s\n' "$OS_VER" | awk '{print $1}')
-    SDK_TYPE=$(awk -v s="$OS_VER" 'BEGIN { if (match(s, /(K26|ARM)[A-Za-z0-9_-]*/)) print substr(s, RSTART, RLENGTH) }')
+    SDK_TYPE=$(RAW_OS="$OS_VER" awk 'BEGIN { s = ENVIRON["RAW_OS"]; if (match(s, /(K26|ARM)[A-Za-z0-9_-]*/)) print substr(s, RSTART, RLENGTH) }')
     [ -z "$SDK_TYPE" ] && SDK_TYPE=$(printf '%s\n' "$OS_VER" | awk '{print $2}')
 
-    VARIANT=$(awk -v s="$OS_VER" 'BEGIN {
-        n = split(s, a, " ")
+    VARIANT=$(RAW_OS="$OS_VER" awk 'BEGIN {
+        n = split(ENVIRON["RAW_OS"], a, " ")
         for (i = n; i >= 2; i--) {
             if (a[i] ~ /^(AIO|VPN|Mini|Max|Mega|Big|Small|Lite|Custom|BT|Tor|NVRAM)/) {
                 print a[i]; exit
@@ -570,7 +573,7 @@ run_freshtomato() {
         }
         print a[n]
     }')
-    VARIANT_BASE=$(awk -v v="$VARIANT" 'BEGIN { sub(/-(64K|128K|256K)$/, "", v); print v }')
+    VARIANT_BASE=$(RAW_VAR="$VARIANT" awk 'BEGIN { v = ENVIRON["RAW_VAR"]; sub(/-(64K|128K|256K)$/, "", v); print v }')
 
     case "$SDK_TYPE" in
         *ARM*) FT_BRANCH="freshtomato-arm" ;;
@@ -591,7 +594,7 @@ run_freshtomato() {
 
     LATEST_YEAR=$(awk '{
         line=$0
-        while (match(line, /href=["\047][^"\047<>?]*20[2-9][0-9](\/)?["\047]/)) {
+        while (match(line, /href="[^"<>?]*20[2-9][0-9](\/)?"/)) {
             seg=substr(line, RSTART, RLENGTH)
             if (match(seg, /20[2-9][0-9]/)) print substr(seg, RSTART, 4)
             line=substr(line, RSTART+RLENGTH)
@@ -609,23 +612,27 @@ run_freshtomato() {
         exit 1
     }
 
-    LATEST_VER=$(awk -v yr="$LATEST_YEAR" '{
-        line=$0
-        pat="href=[\"\047][^\"\047<>?]*" yr "[.][0-9]+[/]?[\"\047]"
-        while (match(line, pat)) {
-            seg=substr(line, RSTART, RLENGTH)
-            vpat=yr "[.][0-9]+"
-            if (match(seg, vpat)) print substr(seg, RSTART, RLENGTH)
-            line=substr(line, RSTART+RLENGTH)
+    LATEST_VER=$(YR_STR="$LATEST_YEAR" awk '
+        BEGIN { yr = ENVIRON["YR_STR"] }
+        {
+            line=$0
+            while (match(line, /href="[^"<>?]*20[2-9][0-9]\.[0-9]+(\/)?"/)) {
+                seg=substr(line, RSTART, RLENGTH)
+                if (match(seg, /20[2-9][0-9]\.[0-9]+/)) {
+                    val=substr(seg, RSTART, RLENGTH)
+                    if (index(val, yr ".") == 1) print val
+                }
+                line=substr(line, RSTART+RLENGTH)
+            }
         }
-    }' "$REL_HTML" | sort -u | awk -F'.' '{printf "%04d%04d %s\n", $1, $2, $0}' | sort -n | tail -n1 | awk '{print $2}')
+    ' "$REL_HTML" | sort -u | awk -F'.' '{printf "%04d%04d %s\n", $1, $2, $0}' | sort -n | tail -n1 | awk '{print $2}')
     if [ -z "$LATEST_VER" ]; then
         log_msg "ERROR: Could not parse latest release version from $YEAR_URL/."
         exit 1
     fi
 
-    IS_NEWER=$(awk -v c="$CUR_VER" -v l="$LATEST_VER" 'BEGIN {
-        split(c, a, "."); split(l, b, ".");
+    IS_NEWER=$(C_VER="$CUR_VER" L_VER="$LATEST_VER" awk 'BEGIN {
+        split(ENVIRON["C_VER"], a, "."); split(ENVIRON["L_VER"], b, ".");
         cv = a[1]*100 + a[2];
         lv = b[1]*100 + b[2];
         print (lv > cv) ? "1" : "0";
@@ -666,25 +673,29 @@ run_freshtomato() {
         }
         print $0;
     }')
-    M_UNDERSCORE=$(awk -v s="$MODEL_BASE" 'BEGIN { gsub(/[ \t]+/, "_", s); print s }')
-    M_NOSPACE=$(awk -v s="$MODEL_BASE" 'BEGIN { gsub(/[ \t]+/, "", s); print s }')
-    M_ALNUM=$(awk -v s="$MODEL_BASE" 'BEGIN { gsub(/[^A-Za-z0-9]/, "", s); print s }')
-    M_FIRST=$(awk -v s="$MODEL_BASE" 'BEGIN { n=split(s, a, " "); m=a[1]; gsub(/[^A-Za-z0-9]/, "", m); print m }')
-    M_LAST=$(awk -v s="$MODEL_BASE" 'BEGIN { n=split(s, a, " "); m=a[n]; gsub(/[^A-Za-z0-9]/, "", m); print m }')
+    M_UNDERSCORE=$(RAW_MB="$MODEL_BASE" awk 'BEGIN { s = ENVIRON["RAW_MB"]; gsub(/[ \t]+/, "_", s); print s }')
+    M_NOSPACE=$(RAW_MB="$MODEL_BASE" awk 'BEGIN { s = ENVIRON["RAW_MB"]; gsub(/[ \t]+/, "", s); print s }')
+    M_ALNUM=$(RAW_MB="$MODEL_BASE" awk 'BEGIN { s = ENVIRON["RAW_MB"]; gsub(/[^A-Za-z0-9]/, "", s); print s }')
+    M_FIRST=$(RAW_MB="$MODEL_BASE" awk 'BEGIN { n=split(ENVIRON["RAW_MB"], a, " "); m=a[1]; gsub(/[^A-Za-z0-9]/, "", m); print m }')
+    M_LAST=$(RAW_MB="$MODEL_BASE" awk 'BEGIN { n=split(ENVIRON["RAW_MB"], a, " "); m=a[n]; gsub(/[^A-Za-z0-9]/, "", m); print m }')
 
     ZIP_NAME=""
     for V_CAND in $VAR_CANDS; do
         for M_CAND in "$M_UNDERSCORE" "$M_NOSPACE" "$M_ALNUM" "$M_FIRST" "$M_LAST"; do
-            awk -v m="$M_CAND" 'BEGIN { exit !(length(m) < 3) }' && continue
+            M_CHK="$M_CAND" awk 'BEGIN { exit !(length(ENVIRON["M_CHK"]) < 3) }' && continue
             for S_CAND in $SDK_CANDS; do
                 EXACT_TARGET="freshtomato-${M_CAND}-${S_CAND}-${LATEST_VER}-${V_CAND}.zip"
-                ZIP_NAME=$(printf '%s\n' "$FT_ZIPS" | awk -v tgt="$EXACT_TARGET" 'tolower($0) == tolower(tgt) {print; exit}')
+                ZIP_NAME=$(printf '%s\n' "$FT_ZIPS" | TGT_STR="$EXACT_TARGET" awk 'BEGIN { tgt = tolower(ENVIRON["TGT_STR"]) } tolower($0) == tgt {print; exit}')
                 [ -n "$ZIP_NAME" ] && break
 
-                ZIP_NAME=$(printf '%s\n' "$FT_ZIPS" | awk -v m="-${M_CAND}-" -v s="-${S_CAND}-" -v v1="-${V_CAND}-" -v v2="-${V_CAND}.zip" '
+                ZIP_NAME=$(printf '%s\n' "$FT_ZIPS" | M_STR="-${M_CAND}-" S_STR="-${S_CAND}-" V1_STR="-${V_CAND}-" V2_STR="-${V_CAND}.zip" awk '
+                    BEGIN {
+                        m = tolower(ENVIRON["M_STR"]); s = tolower(ENVIRON["S_STR"]);
+                        v1 = tolower(ENVIRON["V1_STR"]); v2 = tolower(ENVIRON["V2_STR"]);
+                    }
                     {
                         lo = tolower($0)
-                        if (index(lo, tolower(m)) && index(lo, tolower(s)) && (index(lo, tolower(v1)) || index(lo, tolower(v2)))) {
+                        if (index(lo, m) && index(lo, s) && (index(lo, v1) || index(lo, v2))) {
                             print; exit
                         }
                     }
@@ -700,13 +711,17 @@ run_freshtomato() {
         MIPS_SDK="-${SDK_TYPE}-"
         [ "$SDK_TYPE" = "K26RT-N" ] && MIPS_SDK="-RT-N5x-"
         [ "$SDK_TYPE" = "K26RT-AC" ] && MIPS_SDK="-RT-AC-"
-        NVRAM_TOK=$(awk -v s="$OS_VER" 'BEGIN { if (match(s, /MIPSR[12]-[0-9]+K/)) { t=substr(s, RSTART+7, RLENGTH-7); print "-NVRAM" t "-" } }')
+        NVRAM_TOK=$(RAW_OS="$OS_VER" awk 'BEGIN { s = ENVIRON["RAW_OS"]; if (match(s, /MIPSR[12]-[0-9]+K/)) { t=substr(s, RSTART+7, RLENGTH-7); print "-NVRAM" t "-" } }')
 
         for V_CAND in $VAR_CANDS; do
-            ZIP_NAME=$(printf '%s\n' "$FT_ZIPS" | awk -v s="$MIPS_SDK" -v n="$NVRAM_TOK" -v v1="-${V_CAND}-" -v v2="-${V_CAND}.zip" '
+            ZIP_NAME=$(printf '%s\n' "$FT_ZIPS" | S_STR="$MIPS_SDK" N_STR="$NVRAM_TOK" V1_STR="-${V_CAND}-" V2_STR="-${V_CAND}.zip" awk '
+                BEGIN {
+                    s = tolower(ENVIRON["S_STR"]); n = tolower(ENVIRON["N_STR"]);
+                    v1 = tolower(ENVIRON["V1_STR"]); v2 = tolower(ENVIRON["V2_STR"]);
+                }
                 {
                     lo = tolower($0)
-                    if (index(lo, tolower(s)) && (length(n) == 0 || index(lo, tolower(n))) && (index(lo, tolower(v1)) || index(lo, tolower(v2)))) {
+                    if (index(lo, s) && (length(n) == 0 || index(lo, n)) && (index(lo, v1) || index(lo, v2))) {
                         print; exit
                     }
                 }
@@ -726,14 +741,14 @@ run_freshtomato() {
     ACTUAL_HASH=""
     HASH_ALGO=""
     if command -v sha256sum >/dev/null 2>&1 && fetch_url "$VER_URL/SHA256SUM" "$WORK_DIR/SHA256SUM"; then
-        EXPECTED_HASH=$(awk -v f="$ZIP_NAME" 'length(f) > 0 && index($0, f) && $1 ~ /^[0-9a-fA-F]{64}$/ {print tolower($1); exit}' "$WORK_DIR/SHA256SUM")
+        EXPECTED_HASH=$(F_STR="$ZIP_NAME" awk 'BEGIN { f = ENVIRON["F_STR"] } length(f) > 0 && index($0, f) && length($1) == 64 && $1 ~ /^[0-9a-fA-F]+$/ {print tolower($1); exit}' "$WORK_DIR/SHA256SUM")
         if [ -n "$EXPECTED_HASH" ]; then
             ACTUAL_HASH=$(sha256sum "$ZIP_PATH" | awk '{print tolower($1)}')
             HASH_ALGO="SHA256"
         fi
     fi
     if [ -z "$EXPECTED_HASH" ] && command -v md5sum >/dev/null 2>&1 && fetch_url "$VER_URL/MD5SUM" "$WORK_DIR/MD5SUM"; then
-        EXPECTED_HASH=$(awk -v f="$ZIP_NAME" 'length(f) > 0 && index($0, f) && $1 ~ /^[0-9a-fA-F]{32}$/ {print tolower($1); exit}' "$WORK_DIR/MD5SUM")
+        EXPECTED_HASH=$(F_STR="$ZIP_NAME" awk 'BEGIN { f = ENVIRON["F_STR"] } length(f) > 0 && index($0, f) && length($1) == 32 && $1 ~ /^[0-9a-fA-F]+$/ {print tolower($1); exit}' "$WORK_DIR/MD5SUM")
         if [ -n "$EXPECTED_HASH" ]; then
             ACTUAL_HASH=$(md5sum "$ZIP_PATH" | awk '{print tolower($1)}')
             HASH_ALGO="MD5"
@@ -751,7 +766,7 @@ run_freshtomato() {
     mkdir -p "$WORK_DIR/extracted"
     unzip -o "$ZIP_PATH" -d "$WORK_DIR/extracted" >/dev/null || { log_msg "ERROR: Failed to unzip $ZIP_NAME."; exit 1; }
 
-    EXTRACTED_LIST=$(find "$WORK_DIR/extracted" -type f | awk 'index($0, "/__MACOSX/") == 0 && $0 !~ /\/[.][^\/]+$/')
+    EXTRACTED_LIST=$(find "$WORK_DIR/extracted" -type f | awk 'index($0, "/__MACOSX/") == 0 && $0 !~ /\/\.[^\/]+$/')
     IMG_FILE=$(printf '%s\n' "$EXTRACTED_LIST" | awk 'tolower($0) ~ /\.trx$/ {print; exit}')
     [ -z "$IMG_FILE" ] && IMG_FILE=$(printf '%s\n' "$EXTRACTED_LIST" | awk 'tolower($0) ~ /\.bin$/ {print; exit}')
     [ -z "$IMG_FILE" ] && IMG_FILE=$(printf '%s\n' "$EXTRACTED_LIST" | awk 'tolower($0) ~ /\.chk$/ {print; exit}')
@@ -782,6 +797,7 @@ run_freshtomato() {
         fi
     fi
 }
+
 # ------------------------------------------------------------------------------
 # STEP 5: Execute Selected Pipeline
 # ------------------------------------------------------------------------------
@@ -790,4 +806,3 @@ if [ "$FW_FAMILY" = "TOMATO64" ]; then
 else
     run_freshtomato
 fi
-
