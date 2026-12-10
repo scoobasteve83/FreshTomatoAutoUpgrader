@@ -36,11 +36,14 @@ BEST_MNT=""
 BEST_FREE=0
 
 while read -r DEV RAW_MNT FSTYPE OPTS REST; do
+    case ",$OPTS," in
+        *,rw,*) ;;
+        *) continue ;;
+    esac
     MNT=$(printf '%s\n' "$RAW_MNT" | sed 's/\\040/ /g')
     case "$MNT" in
         /tmp/mnt/*|/mnt/*|/media/*|/opt)
             [ -d "$MNT" ] || continue
-            OPTS="$OPTS" awk 'BEGIN { o = ENVIRON["OPTS"]; exit !(o ~ /(^|,)rw(,|$)/) }' || continue
             AVAIL=$(df -k "$MNT" 2>/dev/null | awk 'END { if (NF >= 4) print $(NF-2) }')
             case "$AVAIL" in
                 ''|*[!0-9]*) continue ;;
@@ -232,14 +235,20 @@ OS_RELEASE=$(cat /etc/os-release 2>/dev/null)
 UPGRADE_BIN=$(command -v upgrade 2>/dev/null)
 MTD_BIN=$(command -v mtd-write 2>/dev/null)
 
-if RAW_OS="$OS_VER $OS_RELEASE" awk 'BEGIN { exit !index(tolower(ENVIRON["RAW_OS"]), "tomato64") }' || [ -n "$UPGRADE_BIN" ]; then
-    FW_FAMILY="TOMATO64"
-elif [ -n "$MTD_BIN" ]; then
-    FW_FAMILY="FRESHTOMATO"
-else
-    log_msg "ERROR: Unsupported OS or missing flash binary ($ARCH). Aborting."
-    exit 1
-fi
+OS_LOWER=$(printf '%s\n' "$OS_VER $OS_RELEASE" | tr 'A-Z' 'a-z')
+case "$OS_LOWER" in
+    *tomato64*) FW_FAMILY="TOMATO64" ;;
+    *)
+        if [ -n "$UPGRADE_BIN" ]; then
+            FW_FAMILY="TOMATO64"
+        elif [ -n "$MTD_BIN" ]; then
+            FW_FAMILY="FRESHTOMATO"
+        else
+            log_msg "ERROR: Unsupported OS or missing flash binary ($ARCH). Aborting."
+            exit 1
+        fi
+        ;;
+esac
 
 log_msg "System detected -> OS: $FW_FAMILY | Arch: $ARCH | Model: ${MODEL_NAME:-unknown} | Version: ${OS_VER:-unknown}"
 
@@ -247,7 +256,8 @@ log_msg "System detected -> OS: $FW_FAMILY | Arch: $ARCH | Model: ${MODEL_NAME:-
 # STEP 3.5: Pre-Upgrade Native NVRAM & Bootloader Backup (OS-Aware)
 # ------------------------------------------------------------------------------
 backup_system() {
-    SAFE_MODEL=$(RAW_MOD="${MODEL_NAME:-$ARCH}" awk 'BEGIN { s = ENVIRON["RAW_MOD"]; gsub(/[^A-Za-z0-9_-]/, "_", s); gsub(/__+/, "_", s); gsub(/^_|_$/, "", s); print (s == "" ? "router" : s) }')
+    SAFE_MODEL=$(printf '%s\n' "${MODEL_NAME:-$ARCH}" | tr ' ' '_' | tr -cd 'A-Za-z0-9_-' | sed 's/__*/_/g; s/^_//; s/_$//')
+    [ -z "$SAFE_MODEL" ] && SAFE_MODEL="router"
     STAMP=$(date +"%Y%m%d-%H%M%S" 2>/dev/null) || STAMP="nodate"
     [ -z "$STAMP" ] && STAMP="nodate"
     NVRAM_CFG="$BACKUP_DIR/backup_${SAFE_MODEL}_${STAMP}_nvram.cfg"
@@ -351,8 +361,8 @@ run_tomato64() {
         line=$0
         while (match(line, /href="[^"<>?]+(\/)?"/)) {
             h=substr(line, RSTART+6, RLENGTH-7)
-            gsub(/\/$/, "", h)
-            gsub(/.*\//, "", h)
+            sub(/\/$/, "", h)
+            sub(/.*\//, "", h)
             if (h != "" && h != "." && h != ".." && h != "files" && index(h, ".") == 0) print h
             line=substr(line, RSTART+RLENGTH)
         }
@@ -361,33 +371,74 @@ run_tomato64() {
     BOARD_HINT=$(awk -F'=' '/^TOMATO64_BOARD=/ {gsub(/"/,"",$2); print $2}' /etc/os-release 2>/dev/null)
     [ -z "$BOARD_HINT" ] && BOARD_HINT="$MODEL_NAME"
 
-    HINT_NORM=$(RAW_HINT="$BOARD_HINT" awk 'BEGIN { s = ENVIRON["RAW_HINT"]; gsub(/[^A-Za-z0-9]/, "", s); print toupper(s) }')
+    HINT_NORM=$(printf '%s\n' "$BOARD_HINT" | tr -cd 'A-Za-z0-9' | tr 'a-z' 'A-Z')
     BOARD_DIR=""
     if [ -n "$HINT_NORM" ]; then
         for B in $BOARDS; do
-            B_NORM=$(RAW_B="$B" awk 'BEGIN { s = ENVIRON["RAW_B"]; gsub(/[^A-Za-z0-9]/, "", s); print toupper(s) }')
-            if [ "$B_NORM" = "$HINT_NORM" ] || B_CHK="$B_NORM" H_CHK="$HINT_NORM" awk 'BEGIN { b = ENVIRON["B_CHK"]; h = ENVIRON["H_CHK"]; exit !(length(h) >= 4 && length(b) >= 4 && (index(b, h) || index(h, b))) }'; then
+            B_NORM=$(printf '%s\n' "$B" | tr -cd 'A-Za-z0-9' | tr 'a-z' 'A-Z')
+            if [ "$B_NORM" = "$HINT_NORM" ]; then
                 BOARD_DIR="$B"
                 break
             fi
+            case "$HINT_NORM" in
+                ????*)
+                    case "$B_NORM" in
+                        *"$HINT_NORM"*) BOARD_DIR="$B"; break ;;
+                    esac
+                    ;;
+            esac
+            case "$B_NORM" in
+                ????*)
+                    case "$HINT_NORM" in
+                        *"$B_NORM"*) BOARD_DIR="$B"; break ;;
+                    esac
+                    ;;
+            esac
         done
     fi
 
     if [ -z "$BOARD_DIR" ] && [ -n "$HINT_NORM" ]; then
         case "$HINT_NORM" in
-            *RASPBERRYPI5*|*RPI5*) BOARD_DIR=$(printf '%s\n' "$BOARDS" | awk 'toupper($0) == "RPI5" {print; exit}') ;;
-            *RASPBERRYPI4*|*RPI4*) BOARD_DIR=$(printf '%s\n' "$BOARDS" | awk 'toupper($0) == "RPI4" {print; exit}') ;;
+            *RASPBERRYPI5*|*RPI5*)
+                for B in $BOARDS; do
+                    B_UP=$(printf '%s\n' "$B" | tr 'a-z' 'A-Z')
+                    [ "$B_UP" = "RPI5" ] && { BOARD_DIR="$B"; break; }
+                done
+                ;;
+            *RASPBERRYPI4*|*RPI4*)
+                for B in $BOARDS; do
+                    B_UP=$(printf '%s\n' "$B" | tr 'a-z' 'A-Z')
+                    [ "$B_UP" = "RPI4" ] && { BOARD_DIR="$B"; break; }
+                done
+                ;;
         esac
     fi
 
     if [ -z "$BOARD_DIR" ]; then
         case "$ARCH" in
-            x86_64)  BOARD_DIR=$(printf '%s\n' "$BOARDS" | awk 'tolower($0) == "x86_64" {print; exit}') ;;
-            aarch64) BOARD_DIR=$(printf '%s\n' "$BOARDS" | awk 'tolower($0) ~ /^(arm64|aarch64)/ {print; exit}') ;;
+            x86_64)
+                for B in $BOARDS; do
+                    B_LO=$(printf '%s\n' "$B" | tr 'A-Z' 'a-z')
+                    [ "$B_LO" = "x86_64" ] && { BOARD_DIR="$B"; break; }
+                done
+                ;;
+            aarch64)
+                for B in $BOARDS; do
+                    B_LO=$(printf '%s\n' "$B" | tr 'A-Z' 'a-z')
+                    case "$B_LO" in
+                        arm64*|aarch64*) BOARD_DIR="$B"; break ;;
+                    esac
+                done
+                ;;
             armv7l)
-                MODEL_SHORT=$(RAW_MOD="$MODEL_NAME" awk 'BEGIN { n=split(ENVIRON["RAW_MOD"], a, " "); m=a[n]; gsub(/[^A-Za-z0-9]/, "", m); print toupper(m) }')
+                MODEL_SHORT=$(printf '%s\n' "$MODEL_NAME" | awk '{print $NF}' | tr -cd 'A-Za-z0-9' | tr 'a-z' 'A-Z')
                 if [ -n "$MODEL_SHORT" ]; then
-                    BOARD_DIR=$(printf '%s\n' "$BOARDS" | M_SHORT="$MODEL_SHORT" awk 'BEGIN { m = ENVIRON["M_SHORT"] } length(m) > 0 && index(toupper($0), m) {print; exit}')
+                    for B in $BOARDS; do
+                        B_UP=$(printf '%s\n' "$B" | tr 'a-z' 'A-Z')
+                        case "$B_UP" in
+                            *"$MODEL_SHORT"*) BOARD_DIR="$B"; break ;;
+                        esac
+                    done
                 fi
                 ;;
         esac
@@ -398,11 +449,17 @@ run_tomato64() {
         exit 1
     fi
 
-    if RAW_OS="$OS_VER $OS_RELEASE" awk 'BEGIN { exit !(tolower(ENVIRON["RAW_OS"]) ~ /(nightly|-[0-9][0-9]-[0-9][0-9]-20[0-9][0-9]|20[0-9][0-9][0-9][0-9][0-9][0-9])/) }'; then
-        T64_CHANNEL="Nightly"
-    else
-        T64_CHANNEL="Releases"
-    fi
+    T64_OS_LO=$(printf '%s\n' "$OS_VER $OS_RELEASE" | tr 'A-Z' 'a-z')
+    case "$T64_OS_LO" in
+        *nightly*) T64_CHANNEL="Nightly" ;;
+        *)
+            if RAW_OS="$T64_OS_LO" awk 'BEGIN { exit !(ENVIRON["RAW_OS"] ~ /(-[0-9][0-9]-[0-9][0-9]-20[0-9][0-9]|20[0-9][0-9][0-9][0-9][0-9][0-9])/) }'; then
+                T64_CHANNEL="Nightly"
+            else
+                T64_CHANNEL="Releases"
+            fi
+            ;;
+    esac
 
     log_msg "Tomato64 Board: $BOARD_DIR | Locked Channel: $T64_CHANNEL"
     if [ "$T64_CHANNEL" = "Nightly" ]; then
@@ -424,10 +481,12 @@ run_tomato64() {
             exit 1
         fi
 
-        if RAW_OS="$OS_VER $OS_RELEASE" N_STR="$LATEST_NIGHTLY" awk 'BEGIN { n = ENVIRON["N_STR"]; exit !(length(n) > 0 && index(ENVIRON["RAW_OS"], n)) }'; then
-            log_msg "Tomato64 Nightly is already up to date ($LATEST_NIGHTLY)."
-            exit 0
-        fi
+        case "$OS_VER $OS_RELEASE" in
+            *"$LATEST_NIGHTLY"*)
+                log_msg "Tomato64 Nightly is already up to date ($LATEST_NIGHTLY)."
+                exit 0
+                ;;
+        esac
 
         BUILD_URL="$CHAN_URL/$LATEST_NIGHTLY"
         log_msg "New Tomato64 Nightly found: $LATEST_NIGHTLY"
@@ -497,21 +556,48 @@ run_tomato64() {
 
     SUB_ARCH=""
     if [ "$BOARD_DIR" = "x86_64" ]; then
-        if RAW_OS="$OS_VER $OS_RELEASE" awk 'BEGIN { exit !index(ENVIRON["RAW_OS"], "x86_64_v2") }'; then
-            SUB_ARCH="x86_64_v2"
-        elif RAW_OS="$OS_VER $OS_RELEASE" awk 'BEGIN { exit !index(ENVIRON["RAW_OS"], "x86_64_v1") }'; then
-            SUB_ARCH="x86_64_v1"
-        fi
+        case "$OS_VER $OS_RELEASE" in
+            *x86_64_v2*) SUB_ARCH="x86_64_v2" ;;
+            *x86_64_v1*) SUB_ARCH="x86_64_v1" ;;
+        esac
     fi
 
     FW_NAME=""
     if [ -n "$SUB_ARCH" ]; then
-        FW_NAME=$(printf '%s\n' "$T64_FILES" | SA_STR="$SUB_ARCH" awk 'BEGIN { sa = ENVIRON["SA_STR"] } length(sa) > 0 && index($0, sa) && index($0, "-update.tzst") {print; exit}')
+        for F in $T64_FILES; do
+            case "$F" in
+                *"$SUB_ARCH"*-update.tzst) FW_NAME="$F"; break ;;
+            esac
+        done
     fi
-    [ -z "$FW_NAME" ] && FW_NAME=$(printf '%s\n' "$T64_FILES" | awk 'index($0, "-update.tzst") {print; exit}')
-    [ -z "$FW_NAME" ] && FW_NAME=$(printf '%s\n' "$T64_FILES" | awk 'index($0, "sysupgrade") && /\.trx$/ {print; exit}')
-    [ -z "$FW_NAME" ] && FW_NAME=$(printf '%s\n' "$T64_FILES" | awk '/\.trx$/ {print; exit}')
-    [ -z "$FW_NAME" ] && FW_NAME=$(printf '%s\n' "$T64_FILES" | awk '/\.bin$/ {print; exit}')
+    if [ -z "$FW_NAME" ]; then
+        for F in $T64_FILES; do
+            case "$F" in
+                *-update.tzst) FW_NAME="$F"; break ;;
+            esac
+        done
+    fi
+    if [ -z "$FW_NAME" ]; then
+        for F in $T64_FILES; do
+            case "$F" in
+                *sysupgrade*.trx) FW_NAME="$F"; break ;;
+            esac
+        done
+    fi
+    if [ -z "$FW_NAME" ]; then
+        for F in $T64_FILES; do
+            case "$F" in
+                *.trx) FW_NAME="$F"; break ;;
+            esac
+        done
+    fi
+    if [ -z "$FW_NAME" ]; then
+        for F in $T64_FILES; do
+            case "$F" in
+                *.bin) FW_NAME="$F"; break ;;
+            esac
+        done
+    fi
 
     if [ -z "$FW_NAME" ]; then
         log_msg "ERROR: No valid sysupgrade .tzst / .trx / .bin payload found in $BUILD_URL/."
@@ -523,13 +609,13 @@ run_tomato64() {
 
     EXPECTED_SHA=""
     if fetch_url "$BUILD_URL/sha256.txt" "$WORK_DIR/sha256.txt"; then
-        EXPECTED_SHA=$(F_STR="$FW_NAME" awk 'BEGIN { f = ENVIRON["F_STR"] } length(f) > 0 && index($0, f) && length($1) == 64 && $1 ~ /^[0-9a-fA-F]+$/ {print tolower($1); exit}' "$WORK_DIR/sha256.txt")
+        EXPECTED_SHA=$(F_STR="$FW_NAME" awk 'BEGIN { f = ENVIRON["F_STR"] } length(f) > 0 && index($0, f) && length($1) == 64 && $1 ~ /^[0-9a-fA-F]+$/ {print $1; exit}' "$WORK_DIR/sha256.txt" | tr 'A-Z' 'a-z')
     fi
     if [ -z "$EXPECTED_SHA" ] && fetch_url "$BUILD_URL/${FW_NAME}.sha256" "$WORK_DIR/fw.sha256"; then
-        EXPECTED_SHA=$(awk 'length($1) == 64 && $1 ~ /^[0-9a-fA-F]+$/ {print tolower($1); exit}' "$WORK_DIR/fw.sha256")
+        EXPECTED_SHA=$(awk 'length($1) == 64 && $1 ~ /^[0-9a-fA-F]+$/ {print $1; exit}' "$WORK_DIR/fw.sha256" | tr 'A-Z' 'a-z')
     fi
 
-    ACTUAL_SHA=$(sha256sum "$FW_FILE" | awk '{print tolower($1)}')
+    ACTUAL_SHA=$(sha256sum "$FW_FILE" | awk '{print $1}' | tr 'A-Z' 'a-z')
     if [ -z "$EXPECTED_SHA" ] || [ "$EXPECTED_SHA" != "$ACTUAL_SHA" ]; then
         log_msg "ERROR: SHA256 verification failed! Expected '${EXPECTED_SHA:-missing}', got '$ACTUAL_SHA'. Aborting."
         exit 1
@@ -573,7 +659,7 @@ run_freshtomato() {
         }
         print a[n]
     }')
-    VARIANT_BASE=$(RAW_VAR="$VARIANT" awk 'BEGIN { v = ENVIRON["RAW_VAR"]; sub(/-(64K|128K|256K)$/, "", v); print v }')
+    VARIANT_BASE=$(printf '%s\n' "$VARIANT" | sed 's/-\(64K\|128K\|256K\)$//')
 
     case "$SDK_TYPE" in
         *ARM*) FT_BRANCH="freshtomato-arm" ;;
@@ -665,41 +751,51 @@ run_freshtomato() {
     [ "$VARIANT_BASE" != "$VARIANT" ] && VAR_CANDS="$VARIANT $VARIANT_BASE"
 
     MODEL_BASE=$(printf '%s\n' "$MODEL_NAME" | awk '{
-        if (tolower($1) ~ /^(asus|netgear|linksys|d-link|belkin|buffalo|xiaomi|huawei)$/) {
+        w1 = $1
+        if (w1 == "Asus" || w1 == "ASUS" || w1 == "asus" || w1 == "Netgear" || w1 == "NETGEAR" || w1 == "netgear" || w1 == "Linksys" || w1 == "LINKSYS" || w1 == "linksys" || w1 == "D-Link" || w1 == "Belkin" || w1 == "Buffalo" || w1 == "Xiaomi" || w1 == "Huawei") {
             $1=""; sub(/^[ \t]+/, "");
         }
-        if (tolower($1) == "miwifi") {
+        if ($1 == "MiWiFi" || $1 == "miwifi") {
             $1=""; sub(/^[ \t]+/, "");
         }
         print $0;
     }')
-    M_UNDERSCORE=$(RAW_MB="$MODEL_BASE" awk 'BEGIN { s = ENVIRON["RAW_MB"]; gsub(/[ \t]+/, "_", s); print s }')
-    M_NOSPACE=$(RAW_MB="$MODEL_BASE" awk 'BEGIN { s = ENVIRON["RAW_MB"]; gsub(/[ \t]+/, "", s); print s }')
-    M_ALNUM=$(RAW_MB="$MODEL_BASE" awk 'BEGIN { s = ENVIRON["RAW_MB"]; gsub(/[^A-Za-z0-9]/, "", s); print s }')
-    M_FIRST=$(RAW_MB="$MODEL_BASE" awk 'BEGIN { n=split(ENVIRON["RAW_MB"], a, " "); m=a[1]; gsub(/[^A-Za-z0-9]/, "", m); print m }')
-    M_LAST=$(RAW_MB="$MODEL_BASE" awk 'BEGIN { n=split(ENVIRON["RAW_MB"], a, " "); m=a[n]; gsub(/[^A-Za-z0-9]/, "", m); print m }')
+    M_UNDERSCORE=$(printf '%s\n' "$MODEL_BASE" | sed 's/[ \t][ \t]*/_/g')
+    M_NOSPACE=$(printf '%s\n' "$MODEL_BASE" | tr -d ' \t')
+    M_ALNUM=$(printf '%s\n' "$MODEL_BASE" | tr -cd 'A-Za-z0-9')
+    M_FIRST=$(printf '%s\n' "$MODEL_BASE" | awk '{print $1}' | tr -cd 'A-Za-z0-9')
+    M_LAST=$(printf '%s\n' "$MODEL_BASE" | awk '{print $NF}' | tr -cd 'A-Za-z0-9')
 
     ZIP_NAME=""
     for V_CAND in $VAR_CANDS; do
         for M_CAND in "$M_UNDERSCORE" "$M_NOSPACE" "$M_ALNUM" "$M_FIRST" "$M_LAST"; do
-            M_CHK="$M_CAND" awk 'BEGIN { exit !(length(ENVIRON["M_CHK"]) < 3) }' && continue
+            case "$M_CAND" in
+                ???*) ;;
+                *) continue ;;
+            esac
+            M_LO=$(printf '%s\n' "$M_CAND" | tr 'A-Z' 'a-z')
+            V_LO=$(printf '%s\n' "$V_CAND" | tr 'A-Z' 'a-z')
             for S_CAND in $SDK_CANDS; do
-                EXACT_TARGET="freshtomato-${M_CAND}-${S_CAND}-${LATEST_VER}-${V_CAND}.zip"
-                ZIP_NAME=$(printf '%s\n' "$FT_ZIPS" | TGT_STR="$EXACT_TARGET" awk 'BEGIN { tgt = tolower(ENVIRON["TGT_STR"]) } tolower($0) == tgt {print; exit}')
+                S_LO=$(printf '%s\n' "$S_CAND" | tr 'A-Z' 'a-z')
+                EXACT_LO="freshtomato-${M_LO}-${S_LO}-${LATEST_VER}-${V_LO}.zip"
+                for Z in $FT_ZIPS; do
+                    Z_LO=$(printf '%s\n' "$Z" | tr 'A-Z' 'a-z')
+                    if [ "$Z_LO" = "$EXACT_LO" ]; then
+                        ZIP_NAME="$Z"
+                        break
+                    fi
+                done
                 [ -n "$ZIP_NAME" ] && break
 
-                ZIP_NAME=$(printf '%s\n' "$FT_ZIPS" | M_STR="-${M_CAND}-" S_STR="-${S_CAND}-" V1_STR="-${V_CAND}-" V2_STR="-${V_CAND}.zip" awk '
-                    BEGIN {
-                        m = tolower(ENVIRON["M_STR"]); s = tolower(ENVIRON["S_STR"]);
-                        v1 = tolower(ENVIRON["V1_STR"]); v2 = tolower(ENVIRON["V2_STR"]);
-                    }
-                    {
-                        lo = tolower($0)
-                        if (index(lo, m) && index(lo, s) && (index(lo, v1) || index(lo, v2))) {
-                            print; exit
-                        }
-                    }
-                ')
+                for Z in $FT_ZIPS; do
+                    Z_LO=$(printf '%s\n' "$Z" | tr 'A-Z' 'a-z')
+                    case "$Z_LO" in
+                        *"-${M_LO}-"*"-${S_LO}-"*"-${V_LO}-"*|*"-${M_LO}-"*"-${S_LO}-"*"-${V_LO}.zip")
+                            ZIP_NAME="$Z"
+                            break
+                            ;;
+                    esac
+                done
                 [ -n "$ZIP_NAME" ] && break
             done
             [ -n "$ZIP_NAME" ] && break
@@ -711,21 +807,21 @@ run_freshtomato() {
         MIPS_SDK="-${SDK_TYPE}-"
         [ "$SDK_TYPE" = "K26RT-N" ] && MIPS_SDK="-RT-N5x-"
         [ "$SDK_TYPE" = "K26RT-AC" ] && MIPS_SDK="-RT-AC-"
+        S_LO=$(printf '%s\n' "$MIPS_SDK" | tr 'A-Z' 'a-z')
         NVRAM_TOK=$(RAW_OS="$OS_VER" awk 'BEGIN { s = ENVIRON["RAW_OS"]; if (match(s, /MIPSR[12]-[0-9]+K/)) { t=substr(s, RSTART+7, RLENGTH-7); print "-NVRAM" t "-" } }')
+        N_LO=$(printf '%s\n' "$NVRAM_TOK" | tr 'A-Z' 'a-z')
 
         for V_CAND in $VAR_CANDS; do
-            ZIP_NAME=$(printf '%s\n' "$FT_ZIPS" | S_STR="$MIPS_SDK" N_STR="$NVRAM_TOK" V1_STR="-${V_CAND}-" V2_STR="-${V_CAND}.zip" awk '
-                BEGIN {
-                    s = tolower(ENVIRON["S_STR"]); n = tolower(ENVIRON["N_STR"]);
-                    v1 = tolower(ENVIRON["V1_STR"]); v2 = tolower(ENVIRON["V2_STR"]);
-                }
-                {
-                    lo = tolower($0)
-                    if (index(lo, s) && (length(n) == 0 || index(lo, n)) && (index(lo, v1) || index(lo, v2))) {
-                        print; exit
-                    }
-                }
-            ')
+            V_LO=$(printf '%s\n' "$V_CAND" | tr 'A-Z' 'a-z')
+            for Z in $FT_ZIPS; do
+                Z_LO=$(printf '%s\n' "$Z" | tr 'A-Z' 'a-z')
+                case "$Z_LO" in
+                    *"${S_LO}"*"${N_LO}"*"-${V_LO}-"*|*"${S_LO}"*"${N_LO}"*"-${V_LO}.zip")
+                        ZIP_NAME="$Z"
+                        break
+                        ;;
+                esac
+            done
             [ -n "$ZIP_NAME" ] && break
         done
     fi
@@ -741,16 +837,16 @@ run_freshtomato() {
     ACTUAL_HASH=""
     HASH_ALGO=""
     if command -v sha256sum >/dev/null 2>&1 && fetch_url "$VER_URL/SHA256SUM" "$WORK_DIR/SHA256SUM"; then
-        EXPECTED_HASH=$(F_STR="$ZIP_NAME" awk 'BEGIN { f = ENVIRON["F_STR"] } length(f) > 0 && index($0, f) && length($1) == 64 && $1 ~ /^[0-9a-fA-F]+$/ {print tolower($1); exit}' "$WORK_DIR/SHA256SUM")
+        EXPECTED_HASH=$(F_STR="$ZIP_NAME" awk 'BEGIN { f = ENVIRON["F_STR"] } length(f) > 0 && index($0, f) && length($1) == 64 && $1 ~ /^[0-9a-fA-F]+$/ {print $1; exit}' "$WORK_DIR/SHA256SUM" | tr 'A-Z' 'a-z')
         if [ -n "$EXPECTED_HASH" ]; then
-            ACTUAL_HASH=$(sha256sum "$ZIP_PATH" | awk '{print tolower($1)}')
+            ACTUAL_HASH=$(sha256sum "$ZIP_PATH" | awk '{print $1}' | tr 'A-Z' 'a-z')
             HASH_ALGO="SHA256"
         fi
     fi
     if [ -z "$EXPECTED_HASH" ] && command -v md5sum >/dev/null 2>&1 && fetch_url "$VER_URL/MD5SUM" "$WORK_DIR/MD5SUM"; then
-        EXPECTED_HASH=$(F_STR="$ZIP_NAME" awk 'BEGIN { f = ENVIRON["F_STR"] } length(f) > 0 && index($0, f) && length($1) == 32 && $1 ~ /^[0-9a-fA-F]+$/ {print tolower($1); exit}' "$WORK_DIR/MD5SUM")
+        EXPECTED_HASH=$(F_STR="$ZIP_NAME" awk 'BEGIN { f = ENVIRON["F_STR"] } length(f) > 0 && index($0, f) && length($1) == 32 && $1 ~ /^[0-9a-fA-F]+$/ {print $1; exit}' "$WORK_DIR/MD5SUM" | tr 'A-Z' 'a-z')
         if [ -n "$EXPECTED_HASH" ]; then
-            ACTUAL_HASH=$(md5sum "$ZIP_PATH" | awk '{print tolower($1)}')
+            ACTUAL_HASH=$(md5sum "$ZIP_PATH" | awk '{print $1}' | tr 'A-Z' 'a-z')
             HASH_ALGO="MD5"
         fi
     fi
@@ -767,9 +863,29 @@ run_freshtomato() {
     unzip -o "$ZIP_PATH" -d "$WORK_DIR/extracted" >/dev/null || { log_msg "ERROR: Failed to unzip $ZIP_NAME."; exit 1; }
 
     EXTRACTED_LIST=$(find "$WORK_DIR/extracted" -type f | awk 'index($0, "/__MACOSX/") == 0 && $0 !~ /\/\.[^\/]+$/')
-    IMG_FILE=$(printf '%s\n' "$EXTRACTED_LIST" | awk 'tolower($0) ~ /\.trx$/ {print; exit}')
-    [ -z "$IMG_FILE" ] && IMG_FILE=$(printf '%s\n' "$EXTRACTED_LIST" | awk 'tolower($0) ~ /\.bin$/ {print; exit}')
-    [ -z "$IMG_FILE" ] && IMG_FILE=$(printf '%s\n' "$EXTRACTED_LIST" | awk 'tolower($0) ~ /\.chk$/ {print; exit}')
+    IMG_FILE=""
+    for E_F in $EXTRACTED_LIST; do
+        E_LO=$(printf '%s\n' "$E_F" | tr 'A-Z' 'a-z')
+        case "$E_LO" in
+            *.trx) IMG_FILE="$E_F"; break ;;
+        esac
+    done
+    if [ -z "$IMG_FILE" ]; then
+        for E_F in $EXTRACTED_LIST; do
+            E_LO=$(printf '%s\n' "$E_F" | tr 'A-Z' 'a-z')
+            case "$E_LO" in
+                *.bin) IMG_FILE="$E_F"; break ;;
+            esac
+        done
+    fi
+    if [ -z "$IMG_FILE" ]; then
+        for E_F in $EXTRACTED_LIST; do
+            E_LO=$(printf '%s\n' "$E_F" | tr 'A-Z' 'a-z')
+            case "$E_LO" in
+                *.chk) IMG_FILE="$E_F"; break ;;
+            esac
+        done
+    fi
 
     if [ -z "$IMG_FILE" ] || [ ! -s "$IMG_FILE" ]; then
         log_msg "ERROR: No valid non-empty .trx/.bin/.chk image found inside unzipped archive."
