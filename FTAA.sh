@@ -887,7 +887,7 @@ run_freshtomato() {
         exit 1
     fi
     # --------------------------------------------------------------------------
-    # STEP 4D: Validate TRX Header, Backup NVRAM/CFE & Flash MTD Partition
+    # STEP 4D: Validate TRX Header, Backup NVRAM/CFE, Stop Services & Flash MTD
     # --------------------------------------------------------------------------
     case "$IMG_FILE" in
         *.trx|*.TRX)
@@ -918,8 +918,15 @@ run_freshtomato() {
 
     MTD_HELP=$("$FLASH_BIN" 2>&1 || true)
     case "$MTD_HELP" in
-        *-i*) MTD_STYLE="flagged" ;;
-        *)    MTD_STYLE="positional" ;;
+        *-i*)
+            case "$MTD_HELP" in
+                *-w*) MTD_STYLE="flagged_w" ;;
+                *)    MTD_STYLE="flagged" ;;
+            esac
+            ;;
+        *)
+            MTD_STYLE="positional"
+            ;;
     esac
 
     backup_system
@@ -927,21 +934,58 @@ run_freshtomato() {
     if [ "$SIMULATION_MODE" -eq 1 ]; then
         log_msg "DRY-RUN SUCCESSFUL: Backups saved & FreshTomato image verified ($IMG_FILE -> $MTD_TARGET via $FLASH_BIN, style=$MTD_STYLE). Flashing skipped."
     else
-        log_msg "Flashing extracted image $IMG_FILE to MTD '$MTD_TARGET' via $FLASH_BIN ($MTD_STYLE)..."
+        log_msg "Preparing FreshTomato upgrade (unmounting JFFS & stopping services via init)..."
+        if command -v nvram >/dev/null 2>&1; then
+            JFFS_ON=$(nvram get jffs2_on 2>/dev/null)
+            if [ "$JFFS_ON" = "1" ]; then
+                service jffs stop >/dev/null 2>&1 || true
+                sleep 2
+                umount -fl /jffs >/dev/null 2>&1 || true
+                if grep ' /jffs ' /proc/mounts >/dev/null 2>&1; then
+                    log_msg "ERROR: /jffs is still mounted and busy. Aborting flash to prevent flash corruption."
+                    exit 1
+                fi
+            fi
+
+            C_WAIT=10
+            while [ -n "$(nvram get action_service 2>/dev/null)" ] && [ "$C_WAIT" -gt 0 ]; do
+                C_WAIT=$((C_WAIT - 1))
+                sleep 1
+            done
+            nvram set os_version_last="$CUR_VER" 2>/dev/null || true
+            nvram set action_service="upgrade-start" 2>/dev/null || true
+            kill -s SIGUSR1 1 2>/dev/null || kill -USR1 1 2>/dev/null || true
+            C_WAIT=15
+            while [ -n "$(nvram get action_service 2>/dev/null)" ] && [ "$C_WAIT" -gt 0 ]; do
+                C_WAIT=$((C_WAIT - 1))
+                sleep 1
+            done
+        fi
+
         sync
         if [ -w /proc/sys/vm/drop_caches ]; then
             echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
         fi
+
+        log_msg "Flashing extracted image $IMG_FILE to MTD '$MTD_TARGET' via $FLASH_BIN ($MTD_STYLE)..."
         FLASH_OK=0
-        if [ "$MTD_STYLE" = "flagged" ]; then
-            "$FLASH_BIN" -i "$IMG_FILE" -d "$MTD_TARGET" && FLASH_OK=1
-        else
-            "$FLASH_BIN" "$IMG_FILE" "$MTD_TARGET" && FLASH_OK=1
-        fi
+        (
+            trap '' INT TERM HUP PIPE QUIT 2>/dev/null || true
+            if [ "$MTD_STYLE" = "flagged_w" ]; then
+                "$FLASH_BIN" -w -i "$IMG_FILE" -d "$MTD_TARGET"
+            elif [ "$MTD_STYLE" = "flagged" ]; then
+                "$FLASH_BIN" -i "$IMG_FILE" -d "$MTD_TARGET"
+            else
+                "$FLASH_BIN" "$IMG_FILE" "$MTD_TARGET"
+            fi
+        ) && FLASH_OK=1
 
         if [ "$FLASH_OK" -eq 1 ]; then
+            log_msg "Flash write completed successfully. Rebooting in 5 seconds..."
+            sync
             sleep 5
-            reboot </dev/null >/dev/null 2>&1 &
+            /sbin/reboot </dev/null >/dev/null 2>&1 &
+            exit 0
         else
             log_msg "ERROR: $FLASH_BIN failed with a non-zero exit code. Reboot aborted."
             exit 1
