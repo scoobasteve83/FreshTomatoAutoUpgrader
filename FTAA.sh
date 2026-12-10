@@ -641,6 +641,9 @@ run_tomato64() {
 # ------------------------------------------------------------------------------
 # STEP 4B: FreshTomato Pipeline (STRICTLY freshtomato-arm OR freshtomato-mips)
 # ------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
+# STEP 4B: FreshTomato Pipeline (STRICTLY freshtomato-arm OR freshtomato-mips)
+# ------------------------------------------------------------------------------
 run_freshtomato() {
     FT_DOMAIN=$(printf '%s.%s' "freshtomato" "org")
     verify_dns "$FT_DOMAIN"
@@ -659,7 +662,7 @@ run_freshtomato() {
         }
         print a[n]
     }')
-    VARIANT_BASE=$(printf '%s\n' "$VARIANT" | sed 's/-\(64K\|128K\|256K\)$//')
+    VARIANT_BASE=$(RAW_VAR="$VARIANT" awk 'BEGIN { v = ENVIRON["RAW_VAR"]; sub(/-(64K|128K|256K)$/, "", v); print v }')
 
     case "$SDK_TYPE" in
         *ARM*) FT_BRANCH="freshtomato-arm" ;;
@@ -830,6 +833,7 @@ run_freshtomato() {
         log_msg "ERROR: No .zip archive matched Model='$MODEL_NAME' SDK='$SDK_TYPE' Variant='$VARIANT' in $VER_URL/."
         exit 1
     fi
+
     ZIP_PATH="$WORK_DIR/$ZIP_NAME"
     fetch_url "$VER_URL/$ZIP_NAME" "$ZIP_PATH" || { log_msg "ERROR: Failed to download $VER_URL/$ZIP_NAME."; exit 1; }
 
@@ -878,33 +882,47 @@ run_freshtomato() {
             esac
         done
     fi
-    if [ -z "$IMG_FILE" ]; then
-        for E_F in $EXTRACTED_LIST; do
-            E_LO=$(printf '%s\n' "$E_F" | tr 'A-Z' 'a-z')
-            case "$E_LO" in
-                *.chk) IMG_FILE="$E_F"; break ;;
-            esac
-        done
-    fi
 
     if [ -z "$IMG_FILE" ] || [ ! -s "$IMG_FILE" ]; then
-        log_msg "ERROR: No valid non-empty .trx/.bin/.chk image found inside unzipped archive."
+        log_msg "ERROR: No valid non-empty .trx or .bin image found inside unzipped archive."
         exit 1
     fi
 
-    MTD_TARGET="linux"
-    if [ -r /proc/mtd ] && grep '"firmware"' /proc/mtd >/dev/null 2>&1; then
-        MTD_TARGET="firmware"
+    MTD_TARGET=""
+    if [ -r /proc/mtd ]; then
+        if grep '"linux"' /proc/mtd >/dev/null 2>&1; then
+            MTD_TARGET="linux"
+        elif grep '"firmware"' /proc/mtd >/dev/null 2>&1; then
+            MTD_TARGET="firmware"
+        fi
     fi
+
+    if [ -z "$MTD_TARGET" ]; then
+        log_msg "ERROR: Neither 'linux' nor 'firmware' MTD partition found in /proc/mtd. Aborting flash for safety."
+        exit 1
+    fi
+
+    MTD_HELP=$("$MTD_BIN" 2>&1 || true)
+    case "$MTD_HELP" in
+        *-i*) MTD_STYLE="flagged" ;;
+        *)    MTD_STYLE="positional" ;;
+    esac
 
     backup_system
 
     if [ "$SIMULATION_MODE" -eq 1 ]; then
-        log_msg "DRY-RUN SUCCESSFUL: Backups saved & FreshTomato image verified ($IMG_FILE -> $MTD_TARGET). Flashing skipped."
+        log_msg "DRY-RUN SUCCESSFUL: Backups saved & FreshTomato image verified ($IMG_FILE -> $MTD_TARGET, style=$MTD_STYLE). Flashing skipped."
     else
-        log_msg "Flashing extracted image $IMG_FILE to MTD '$MTD_TARGET' via $MTD_BIN..."
+        log_msg "Flashing extracted image $IMG_FILE to MTD '$MTD_TARGET' via $MTD_BIN ($MTD_STYLE)..."
         sync
-        if "$MTD_BIN" -i "$IMG_FILE" -d "$MTD_TARGET"; then
+        FLASH_OK=0
+        if [ "$MTD_STYLE" = "flagged" ]; then
+            "$MTD_BIN" -i "$IMG_FILE" -d "$MTD_TARGET" && FLASH_OK=1
+        else
+            "$MTD_BIN" "$IMG_FILE" "$MTD_TARGET" && FLASH_OK=1
+        fi
+
+        if [ "$FLASH_OK" -eq 1 ]; then
             sleep 5
             reboot </dev/null >/dev/null 2>&1 &
         else
