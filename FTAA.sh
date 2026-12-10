@@ -562,57 +562,62 @@ run_tomato64() {
         esac
     fi
 
+    BOOT_FILTER=""
+    if [ "$BOARD_DIR" = "x86_64" ]; then
+        if [ -d /sys/firmware/efi ]; then
+            BOOT_FILTER="uefi"
+        else
+            BOOT_FILTER="bios"
+        fi
+    fi
+
     FW_NAME=""
-    if [ -n "$SUB_ARCH" ]; then
-        for F in $T64_FILES; do
-            case "$F" in
-                *"$SUB_ARCH"*-update.tzst) FW_NAME="$F"; break ;;
-            esac
-        done
-    fi
-    if [ -z "$FW_NAME" ]; then
-        for F in $T64_FILES; do
-            case "$F" in
-                *-update.tzst) FW_NAME="$F"; break ;;
-            esac
-        done
-    fi
-    if [ -z "$FW_NAME" ]; then
-        for F in $T64_FILES; do
-            case "$F" in
-                *sysupgrade*.trx) FW_NAME="$F"; break ;;
-            esac
-        done
-    fi
-    if [ -z "$FW_NAME" ]; then
-        for F in $T64_FILES; do
-            case "$F" in
-                *.trx) FW_NAME="$F"; break ;;
-            esac
-        done
-    fi
-    if [ -z "$FW_NAME" ]; then
-        for F in $T64_FILES; do
-            case "$F" in
-                *.bin) FW_NAME="$F"; break ;;
-            esac
-        done
-    fi
+    for F in $T64_FILES; do
+        F_LO=$(printf '%s\n' "$F" | tr 'A-Z' 'a-z')
+        case "$F_LO" in
+            *-update.tzst)
+                [ -n "$SUB_ARCH" ] && case "$F_LO" in *"$SUB_ARCH"*) ;; *) continue ;; esac
+                if [ "$BOOT_FILTER" = "uefi" ]; then
+                    case "$F_LO" in *uefi*) FW_NAME="$F"; break ;; esac
+                elif [ "$BOOT_FILTER" = "bios" ]; then
+                    case "$F_LO" in *uefi*) continue ;; *) FW_NAME="$F"; break ;; esac
+                else
+                    FW_NAME="$F"; break
+                fi
+                ;;
+        esac
+    done
+    [ -z "$FW_NAME" ] && FW_NAME=$(printf '%s\n' "$T64_FILES" | awk 'index($0, "-update.tzst") {print; exit}')
+    [ -z "$FW_NAME" ] && FW_NAME=$(printf '%s\n' "$T64_FILES" | awk 'index($0, "sysupgrade") && /\.trx$/ {print; exit}')
+    [ -z "$FW_NAME" ] && FW_NAME=$(printf '%s\n' "$T64_FILES" | awk '/\.trx$/ {print; exit}')
+    [ -z "$FW_NAME" ] && FW_NAME=$(printf '%s\n' "$T64_FILES" | awk '/\.bin$/ {print; exit}')
 
     if [ -z "$FW_NAME" ]; then
         log_msg "ERROR: No valid sysupgrade .tzst / .trx / .bin payload found in $BUILD_URL/."
         exit 1
     fi
-
     FW_FILE="$WORK_DIR/$FW_NAME"
     fetch_url "$BUILD_URL/$FW_NAME" "$FW_FILE" || { log_msg "ERROR: Failed to download $BUILD_URL/$FW_NAME."; exit 1; }
 
     EXPECTED_SHA=""
     if fetch_url "$BUILD_URL/sha256.txt" "$WORK_DIR/sha256.txt"; then
-        EXPECTED_SHA=$(F_STR="$FW_NAME" awk 'BEGIN { f = ENVIRON["F_STR"] } length(f) > 0 && index($0, f) && length($1) == 64 && $1 ~ /^[0-9a-fA-F]+$/ {print $1; exit}' "$WORK_DIR/sha256.txt" | tr 'A-Z' 'a-z')
+        EXPECTED_SHA=$(F_STR="$FW_NAME" awk '
+            BEGIN { f = ENVIRON["F_STR"] }
+            length(f) > 0 && index($0, f) {
+                for (i = 1; i <= NF; i++) {
+                    if (length($i) == 64 && $i ~ /^[0-9a-fA-F]+$/) { print $i; exit }
+                }
+            }
+        ' "$WORK_DIR/sha256.txt" | tr 'A-Z' 'a-z')
     fi
     if [ -z "$EXPECTED_SHA" ] && fetch_url "$BUILD_URL/${FW_NAME}.sha256" "$WORK_DIR/fw.sha256"; then
-        EXPECTED_SHA=$(awk 'length($1) == 64 && $1 ~ /^[0-9a-fA-F]+$/ {print $1; exit}' "$WORK_DIR/fw.sha256" | tr 'A-Z' 'a-z')
+        EXPECTED_SHA=$(awk '
+            {
+                for (i = 1; i <= NF; i++) {
+                    if (length($i) == 64 && $i ~ /^[0-9a-fA-F]+$/) { print $i; exit }
+                }
+            }
+        ' "$WORK_DIR/fw.sha256" | tr 'A-Z' 'a-z')
     fi
 
     ACTUAL_SHA=$(sha256sum "$FW_FILE" | awk '{print $1}' | tr 'A-Z' 'a-z')
@@ -621,23 +626,73 @@ run_tomato64() {
         exit 1
     fi
 
-    log_msg "SHA256 verified ($ACTUAL_SHA) for $FW_NAME."
+    case "$FW_NAME" in
+        *.tzst|*.TZST)
+            if command -v zstd >/dev/null 2>&1; then
+                zstd -q --test "$FW_FILE" >/dev/null 2>&1 || {
+                    log_msg "ERROR: zstd integrity test failed on $FW_NAME. Aborting."
+                    exit 1
+                }
+            fi
+            if [ "$BOARD_DIR" = "x86_64" ] && command -v tar >/dev/null 2>&1; then
+                HAS_GRUB=$(tar -tf "$FW_FILE" 2>/dev/null | grep -c "/boot/grub/grub.cfg" || true)
+                if [ -d /sys/firmware/efi ] && [ "$HAS_GRUB" -eq 0 ]; then
+                    log_msg "ERROR: System booted in UEFI mode, but $FW_NAME lacks /boot/grub/grub.cfg. Aborting."
+                    exit 1
+                elif [ ! -d /sys/firmware/efi ] && [ "$HAS_GRUB" -gt 0 ]; then
+                    log_msg "ERROR: System booted in BIOS mode, but $FW_NAME is a UEFI image. Aborting."
+                    exit 1
+                fi
+            fi
+            ;;
+    esac
+
+    log_msg "SHA256 & payload integrity verified ($ACTUAL_SHA) for $FW_NAME (boot=${BOOT_FILTER:-n/a})."
     backup_system
 
     if [ "$SIMULATION_MODE" -eq 1 ]; then
         log_msg "DRY-RUN SUCCESSFUL: Backups saved & Tomato64 payload verified ($FW_FILE). Would run: $UPGRADE_BIN $FW_FILE"
     else
+        log_msg "Preparing Tomato64 upgrade (stopping services via init)..."
+        if command -v nvram >/dev/null 2>&1; then
+            C_WAIT=10
+            while [ -n "$(nvram get action_service 2>/dev/null)" ] && [ "$C_WAIT" -gt 0 ]; do
+                C_WAIT=$((C_WAIT - 1))
+                sleep 1
+            done
+            nvram set action_service="upgrade-start" 2>/dev/null || true
+            sleep 1
+            kill -s SIGUSR1 1 2>/dev/null || kill -USR1 1 2>/dev/null || true
+            C_WAIT=15
+            while [ -n "$(nvram get action_service 2>/dev/null)" ] && [ "$C_WAIT" -gt 0 ]; do
+                C_WAIT=$((C_WAIT - 1))
+                sleep 1
+            done
+        fi
+        [ -x /usr/bin/mount_nvram ] && { /usr/bin/mount_nvram >/dev/null 2>&1 || true; }
+
         log_msg "Executing native upgrade via $UPGRADE_BIN..."
         sync
-        if "$UPGRADE_BIN" "$FW_FILE"; then
+        T64_OUT="$WORK_DIR/t64_upgrade.out"
+        : > "$T64_OUT"
+        (
+            trap '' INT TERM HUP PIPE QUIT 2>/dev/null || true
+            "$UPGRADE_BIN" "$FW_FILE" > "$T64_OUT" 2>&1
+        )
+        UPG_RC=$?
+        if [ "$UPG_RC" -eq 0 ] || grep -qi "image successfully flashed" "$T64_OUT" 2>/dev/null; then
+            log_msg "Tomato64 flash completed successfully. Rebooting in 5 seconds..."
+            sync
             sleep 5
-            reboot </dev/null >/dev/null 2>&1 &
+            /sbin/reboot </dev/null >/dev/null 2>&1 &
+            exit 0
         else
-            log_msg "ERROR: $UPGRADE_BIN returned a non-zero exit code. Reboot aborted."
+            log_msg "ERROR: $UPGRADE_BIN failed (rc=$UPG_RC). Output: $(cat "$T64_OUT" 2>/dev/null). Reboot aborted."
             exit 1
         fi
     fi
 }
+
 # ------------------------------------------------------------------------------
 # STEP 4B: FreshTomato Pipeline (STRICTLY freshtomato-arm OR freshtomato-mips)
 # ------------------------------------------------------------------------------
