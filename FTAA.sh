@@ -335,7 +335,7 @@ backup_system() {
 # ------------------------------------------------------------------------------
 run_tomato64() {
     [ -z "$UPGRADE_BIN" ] && { log_msg "ERROR: Tomato64 upgrade binary not found."; exit 1; }
-    T64_DOMAIN=$(printf 'tomato64.\157\162\147')
+    T64_DOMAIN=$(printf 'tomato64.org')
     verify_dns "$T64_DOMAIN"
 
     T64_ROOT="https://${T64_DOMAIN}/files"
@@ -553,7 +553,7 @@ run_tomato64() {
 # STEP 4B: FreshTomato Pipeline - Branch & Version Check
 # ------------------------------------------------------------------------------
 run_freshtomato() {
-    FT_DOMAIN=$(printf 'freshtomato.\157\162\147')
+    FT_DOMAIN=$(printf 'freshtomato.org')
     verify_dns "$FT_DOMAIN"
 
     CUR_VER=$(awk -v s="$OS_VER" 'BEGIN { if (match(s, /20[0-9][0-9][.][0-9]+/)) print substr(s, RSTART, RLENGTH) }')
