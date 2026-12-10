@@ -641,9 +641,6 @@ run_tomato64() {
 # ------------------------------------------------------------------------------
 # STEP 4B: FreshTomato Pipeline (STRICTLY freshtomato-arm OR freshtomato-mips)
 # ------------------------------------------------------------------------------
-# ------------------------------------------------------------------------------
-# STEP 4B: FreshTomato Pipeline (STRICTLY freshtomato-arm OR freshtomato-mips)
-# ------------------------------------------------------------------------------
 run_freshtomato() {
     FT_DOMAIN=$(printf '%s.%s' "freshtomato" "org")
     verify_dns "$FT_DOMAIN"
@@ -744,7 +741,9 @@ run_freshtomato() {
             line=substr(line, RSTART+RLENGTH)
         }
     }' "$VER_HTML" | sort -u)
-
+    # --------------------------------------------------------------------------
+    # STEP 4C: Match Model Archive, Verify Hash & Extract .trx / .bin Payload
+    # --------------------------------------------------------------------------
     SDK_CANDS="$SDK_TYPE"
     if [ "$FT_BRANCH" = "freshtomato-arm" ]; then
         SDK_CANDS="$SDK_TYPE ARM ARM_NG ARM7"
@@ -887,6 +886,21 @@ run_freshtomato() {
         log_msg "ERROR: No valid non-empty .trx or .bin image found inside unzipped archive."
         exit 1
     fi
+    # --------------------------------------------------------------------------
+    # STEP 4D: Validate TRX Header, Backup NVRAM/CFE & Flash MTD Partition
+    # --------------------------------------------------------------------------
+    case "$IMG_FILE" in
+        *.trx|*.TRX)
+            TRX_MAGIC=$(dd if="$IMG_FILE" bs=4 count=1 2>/dev/null | tr -cd 'A-Za-z0-9')
+            if [ "$TRX_MAGIC" != "HDR0" ]; then
+                log_msg "ERROR: Invalid .trx header magic ('${TRX_MAGIC:-empty}', expected 'HDR0'). Aborting flash."
+                exit 1
+            fi
+            ;;
+    esac
+
+    FLASH_BIN=$(command -v mtd-write2 2>/dev/null)
+    [ -z "$FLASH_BIN" ] && FLASH_BIN="$MTD_BIN"
 
     MTD_TARGET=""
     if [ -r /proc/mtd ]; then
@@ -902,7 +916,7 @@ run_freshtomato() {
         exit 1
     fi
 
-    MTD_HELP=$("$MTD_BIN" 2>&1 || true)
+    MTD_HELP=$("$FLASH_BIN" 2>&1 || true)
     case "$MTD_HELP" in
         *-i*) MTD_STYLE="flagged" ;;
         *)    MTD_STYLE="positional" ;;
@@ -911,22 +925,25 @@ run_freshtomato() {
     backup_system
 
     if [ "$SIMULATION_MODE" -eq 1 ]; then
-        log_msg "DRY-RUN SUCCESSFUL: Backups saved & FreshTomato image verified ($IMG_FILE -> $MTD_TARGET, style=$MTD_STYLE). Flashing skipped."
+        log_msg "DRY-RUN SUCCESSFUL: Backups saved & FreshTomato image verified ($IMG_FILE -> $MTD_TARGET via $FLASH_BIN, style=$MTD_STYLE). Flashing skipped."
     else
-        log_msg "Flashing extracted image $IMG_FILE to MTD '$MTD_TARGET' via $MTD_BIN ($MTD_STYLE)..."
+        log_msg "Flashing extracted image $IMG_FILE to MTD '$MTD_TARGET' via $FLASH_BIN ($MTD_STYLE)..."
         sync
+        if [ -w /proc/sys/vm/drop_caches ]; then
+            echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
+        fi
         FLASH_OK=0
         if [ "$MTD_STYLE" = "flagged" ]; then
-            "$MTD_BIN" -i "$IMG_FILE" -d "$MTD_TARGET" && FLASH_OK=1
+            "$FLASH_BIN" -i "$IMG_FILE" -d "$MTD_TARGET" && FLASH_OK=1
         else
-            "$MTD_BIN" "$IMG_FILE" "$MTD_TARGET" && FLASH_OK=1
+            "$FLASH_BIN" "$IMG_FILE" "$MTD_TARGET" && FLASH_OK=1
         fi
 
         if [ "$FLASH_OK" -eq 1 ]; then
             sleep 5
             reboot </dev/null >/dev/null 2>&1 &
         else
-            log_msg "ERROR: $MTD_BIN failed with a non-zero exit code. Reboot aborted."
+            log_msg "ERROR: $FLASH_BIN failed with a non-zero exit code. Reboot aborted."
             exit 1
         fi
     fi
