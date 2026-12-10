@@ -344,6 +344,7 @@ backup_system() {
 # ------------------------------------------------------------------------------
 # STEP 4A: Tomato64 Pipeline (files -> Releases OR Nightly)
 # ------------------------------------------------------------------------------
+# --- [4A1] Board Discovery & Channel Lock ---
 run_tomato64() {
     [ -z "$UPGRADE_BIN" ] && { log_msg "ERROR: Tomato64 upgrade binary not found."; exit 1; }
     T64_DOMAIN=$(printf '%s.%s' "tomato64" "org")
@@ -462,6 +463,7 @@ run_tomato64() {
     esac
 
     log_msg "Tomato64 Board: $BOARD_DIR | Locked Channel: $T64_CHANNEL"
+    # --- [4A2] Version Resolution & Payload Selection ---
     if [ "$T64_CHANNEL" = "Nightly" ]; then
         CHAN_URL="$T64_ROOT/$BOARD_DIR/Nightly"
         CHAN_HTML="$WORK_DIR/t64_nightly.html"
@@ -556,10 +558,11 @@ run_tomato64() {
 
     SUB_ARCH=""
     if [ "$BOARD_DIR" = "x86_64" ]; then
-        case "$OS_VER $OS_RELEASE" in
-            *x86_64_v2*) SUB_ARCH="x86_64_v2" ;;
-            *x86_64_v1*) SUB_ARCH="x86_64_v1" ;;
-        esac
+        if RAW_OS="$OS_VER $OS_RELEASE" awk 'BEGIN { exit !index(ENVIRON["RAW_OS"], "x86_64_v2") }'; then
+            SUB_ARCH="x86_64_v2"
+        else
+            SUB_ARCH="x86_64_v1"
+        fi
     fi
 
     BOOT_FILTER=""
@@ -576,7 +579,11 @@ run_tomato64() {
         F_LO=$(printf '%s\n' "$F" | tr 'A-Z' 'a-z')
         case "$F_LO" in
             *-update.tzst)
-                [ -n "$SUB_ARCH" ] && case "$F_LO" in *"$SUB_ARCH"*) ;; *) continue ;; esac
+                if [ "$SUB_ARCH" = "x86_64_v2" ]; then
+                    case "$F_LO" in *x86_64_v2*) ;; *) continue ;; esac
+                elif [ "$SUB_ARCH" = "x86_64_v1" ]; then
+                    case "$F_LO" in *x86_64_v2*) continue ;; esac
+                fi
                 if [ "$BOOT_FILTER" = "uefi" ]; then
                     case "$F_LO" in *uefi*) FW_NAME="$F"; break ;; esac
                 elif [ "$BOOT_FILTER" = "bios" ]; then
@@ -596,6 +603,7 @@ run_tomato64() {
         log_msg "ERROR: No valid sysupgrade .tzst / .trx / .bin payload found in $BUILD_URL/."
         exit 1
     fi
+    # --- [4A3] Checksum, Payload Integrity, Backup & Native Upgrade ---
     FW_FILE="$WORK_DIR/$FW_NAME"
     fetch_url "$BUILD_URL/$FW_NAME" "$FW_FILE" || { log_msg "ERROR: Failed to download $BUILD_URL/$FW_NAME."; exit 1; }
 
@@ -603,10 +611,13 @@ run_tomato64() {
     if fetch_url "$BUILD_URL/sha256.txt" "$WORK_DIR/sha256.txt"; then
         EXPECTED_SHA=$(F_STR="$FW_NAME" awk '
             BEGIN { f = ENVIRON["F_STR"] }
-            length(f) > 0 && index($0, f) {
+            length(f) > 0 {
+                matched = 0; h = ""
                 for (i = 1; i <= NF; i++) {
-                    if (length($i) == 64 && $i ~ /^[0-9a-fA-F]+$/) { print $i; exit }
+                    if ($i == f || $i == "*" f || index($i, "/" f) > 0) matched = 1
+                    if (length($i) == 64 && $i ~ /^[0-9a-fA-F]+$/) h = $i
                 }
+                if (matched == 1 && h != "") { print h; exit }
             }
         ' "$WORK_DIR/sha256.txt" | tr 'A-Z' 'a-z')
     fi
@@ -645,9 +656,16 @@ run_tomato64() {
                 fi
             fi
             ;;
+        *.trx|*.TRX)
+            TRX_MAGIC=$(dd if="$FW_FILE" bs=4 count=1 2>/dev/null | tr -cd 'A-Za-z0-9')
+            if [ "$TRX_MAGIC" != "HDR0" ]; then
+                log_msg "ERROR: Invalid Tomato64 .trx header magic ('${TRX_MAGIC:-empty}', expected 'HDR0'). Aborting."
+                exit 1
+            fi
+            ;;
     esac
 
-    log_msg "SHA256 & payload integrity verified ($ACTUAL_SHA) for $FW_NAME (boot=${BOOT_FILTER:-n/a})."
+    log_msg "SHA256 & payload integrity verified ($ACTUAL_SHA) for $FW_NAME (arch=${SUB_ARCH:-$ARCH}, boot=${BOOT_FILTER:-n/a})."
     backup_system
 
     if [ "$SIMULATION_MODE" -eq 1 ]; then
@@ -671,6 +689,11 @@ run_tomato64() {
         fi
         [ -x /usr/bin/mount_nvram ] && { /usr/bin/mount_nvram >/dev/null 2>&1 || true; }
 
+        sync
+        if [ -w /proc/sys/vm/drop_caches ]; then
+            echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
+        fi
+
         log_msg "Executing native upgrade via $UPGRADE_BIN..."
         sync
         T64_OUT="$WORK_DIR/t64_upgrade.out"
@@ -692,7 +715,6 @@ run_tomato64() {
         fi
     fi
 }
-
 # ------------------------------------------------------------------------------
 # STEP 4B: FreshTomato Pipeline (STRICTLY freshtomato-arm OR freshtomato-mips)
 # ------------------------------------------------------------------------------
