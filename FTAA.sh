@@ -895,8 +895,8 @@ run_freshtomato() {
                 S_LO=$(printf '%s\n' "$S_CAND" | tr 'A-Z' 'a-z')
                 EXACT_LO="freshtomato-${M_LO}-${S_LO}-${LATEST_VER}-${V_LO}.zip"
                 for Z in $FT_ZIPS; do
-                    Z_LO=$(printf '%s\n' "$Z" | tr 'A-Z' 'a-z')
-                    if [ "$Z_LO" = "$EXACT_LO" ]; then
+                    ZB_LO=$(printf '%s\n' "${Z##*/}" | tr 'A-Z' 'a-z')
+                    if [ "$ZB_LO" = "$EXACT_LO" ]; then
                         ZIP_NAME="$Z"
                         break
                     fi
@@ -904,8 +904,8 @@ run_freshtomato() {
                 [ -n "$ZIP_NAME" ] && break
 
                 for Z in $FT_ZIPS; do
-                    Z_LO=$(printf '%s\n' "$Z" | tr 'A-Z' 'a-z')
-                    case "$Z_LO" in
+                    ZB_LO=$(printf '%s\n' "${Z##*/}" | tr 'A-Z' 'a-z')
+                    case "$ZB_LO" in
                         "freshtomato-${M_LO}-${S_LO}-"*"-${V_LO}-"*|"freshtomato-${M_LO}-${S_LO}-"*"-${V_LO}.zip")
                             ZIP_NAME="$Z"
                             break
@@ -927,12 +927,21 @@ run_freshtomato() {
         NVRAM_TOK=$(RAW_OS="$OS_VER" awk 'BEGIN { s = ENVIRON["RAW_OS"]; if (match(s, /MIPSR[12]-[0-9]+K/)) { t=substr(s, RSTART+7, RLENGTH-7); print "-NVRAM" t "-" } }')
         N_LO=$(printf '%s\n' "$NVRAM_TOK" | tr 'A-Z' 'a-z')
 
+        WANT_USB=0
+        case "$(printf '%s\n' "$OS_VER" | tr 'A-Z' 'a-z')" in
+            *usb*) WANT_USB=1 ;;
+        esac
+
         for V_CAND in $VAR_CANDS; do
             V_LO=$(printf '%s\n' "$V_CAND" | tr 'A-Z' 'a-z')
             for Z in $FT_ZIPS; do
-                Z_LO=$(printf '%s\n' "$Z" | tr 'A-Z' 'a-z')
-                case "$Z_LO" in
+                ZB_LO=$(printf '%s\n' "${Z##*/}" | tr 'A-Z' 'a-z')
+                case "$ZB_LO" in
                     *"${S_LO}"*"${N_LO}"*"-${V_LO}-"*|*"${S_LO}"*"${N_LO}"*"-${V_LO}.zip")
+                        case "$ZB_LO" in
+                            *-usb-*) [ "$WANT_USB" -eq 1 ] || continue ;;
+                            *)       [ "$WANT_USB" -eq 0 ] || continue ;;
+                        esac
                         ZIP_NAME="$Z"
                         break
                         ;;
@@ -947,24 +956,35 @@ run_freshtomato() {
         exit 1
     fi
 
+    ZIP_BASE="${ZIP_NAME##*/}"
     ZIP_PATH="$WORK_DIR/$ZIP_NAME"
+    mkdir -p "$(dirname "$ZIP_PATH")" || { log_msg "ERROR: Failed to create directory for $ZIP_PATH."; exit 1; }
     fetch_url "$VER_URL/$ZIP_NAME" "$ZIP_PATH" || { log_msg "ERROR: Failed to download $VER_URL/$ZIP_NAME."; exit 1; }
+
+    SUM_DIR_URL="$VER_URL"
+    case "$ZIP_NAME" in
+        */*) SUM_DIR_URL="$VER_URL/${ZIP_NAME%/*}" ;;
+    esac
 
     EXPECTED_HASH=""
     ACTUAL_HASH=""
     HASH_ALGO=""
-    if command -v sha256sum >/dev/null 2>&1 && fetch_url "$VER_URL/SHA256SUM" "$WORK_DIR/SHA256SUM"; then
-        EXPECTED_HASH=$(F_STR="$ZIP_NAME" awk 'BEGIN { f = ENVIRON["F_STR"] } length(f) > 0 && index($0, f) && length($1) == 64 && $1 ~ /^[0-9a-fA-F]+$/ {print $1; exit}' "$WORK_DIR/SHA256SUM" | tr 'A-Z' 'a-z')
-        if [ -n "$EXPECTED_HASH" ]; then
-            ACTUAL_HASH=$(sha256sum "$ZIP_PATH" | awk '{print $1}' | tr 'A-Z' 'a-z')
-            HASH_ALGO="SHA256"
+    if command -v sha256sum >/dev/null 2>&1; then
+        if fetch_url "$SUM_DIR_URL/SHA256SUM" "$WORK_DIR/SHA256SUM" || { [ "$SUM_DIR_URL" != "$VER_URL" ] && fetch_url "$VER_URL/SHA256SUM" "$WORK_DIR/SHA256SUM"; }; then
+            EXPECTED_HASH=$(F_STR="$ZIP_BASE" awk 'BEGIN { f = ENVIRON["F_STR"] } length(f) > 0 && index($0, f) && length($1) == 64 && $1 ~ /^[0-9a-fA-F]+$/ {print $1; exit}' "$WORK_DIR/SHA256SUM" | tr 'A-Z' 'a-z')
+            if [ -n "$EXPECTED_HASH" ]; then
+                ACTUAL_HASH=$(sha256sum "$ZIP_PATH" | awk '{print $1}' | tr 'A-Z' 'a-z')
+                HASH_ALGO="SHA256"
+            fi
         fi
     fi
-    if [ -z "$EXPECTED_HASH" ] && command -v md5sum >/dev/null 2>&1 && fetch_url "$VER_URL/MD5SUM" "$WORK_DIR/MD5SUM"; then
-        EXPECTED_HASH=$(F_STR="$ZIP_NAME" awk 'BEGIN { f = ENVIRON["F_STR"] } length(f) > 0 && index($0, f) && length($1) == 32 && $1 ~ /^[0-9a-fA-F]+$/ {print $1; exit}' "$WORK_DIR/MD5SUM" | tr 'A-Z' 'a-z')
-        if [ -n "$EXPECTED_HASH" ]; then
-            ACTUAL_HASH=$(md5sum "$ZIP_PATH" | awk '{print $1}' | tr 'A-Z' 'a-z')
-            HASH_ALGO="MD5"
+    if [ -z "$EXPECTED_HASH" ] && command -v md5sum >/dev/null 2>&1; then
+        if fetch_url "$SUM_DIR_URL/MD5SUM" "$WORK_DIR/MD5SUM" || { [ "$SUM_DIR_URL" != "$VER_URL" ] && fetch_url "$VER_URL/MD5SUM" "$WORK_DIR/MD5SUM"; }; then
+            EXPECTED_HASH=$(F_STR="$ZIP_BASE" awk 'BEGIN { f = ENVIRON["F_STR"] } length(f) > 0 && index($0, f) && length($1) == 32 && $1 ~ /^[0-9a-fA-F]+$/ {print $1; exit}' "$WORK_DIR/MD5SUM" | tr 'A-Z' 'a-z')
+            if [ -n "$EXPECTED_HASH" ]; then
+                ACTUAL_HASH=$(md5sum "$ZIP_PATH" | awk '{print $1}' | tr 'A-Z' 'a-z')
+                HASH_ALGO="MD5"
+            fi
         fi
     fi
 
@@ -973,11 +993,11 @@ run_freshtomato() {
         exit 1
     fi
 
-    log_msg "$HASH_ALGO verified ($ACTUAL_HASH) for $ZIP_NAME."
+    log_msg "$HASH_ALGO verified ($ACTUAL_HASH) for $ZIP_BASE."
     [ -z "$MTD_BIN" ] && { log_msg "ERROR: mtd-write binary not found."; exit 1; }
-    command -v unzip >/dev/null 2>&1 || { log_msg "ERROR: unzip binary not found; cannot extract $ZIP_NAME."; exit 1; }
+    command -v unzip >/dev/null 2>&1 || { log_msg "ERROR: unzip binary not found; cannot extract $ZIP_BASE."; exit 1; }
     mkdir -p "$WORK_DIR/extracted"
-    unzip -o "$ZIP_PATH" -d "$WORK_DIR/extracted" >/dev/null || { log_msg "ERROR: Failed to unzip $ZIP_NAME."; exit 1; }
+    unzip -o "$ZIP_PATH" -d "$WORK_DIR/extracted" >/dev/null || { log_msg "ERROR: Failed to unzip $ZIP_BASE."; exit 1; }
 
     EXTRACTED_LIST=$(find "$WORK_DIR/extracted" -type f | awk 'index($0, "/__MACOSX/") == 0 && $0 !~ /\/\.[^\/]+$/' | sort)
     IMG_COUNT=0
@@ -993,9 +1013,10 @@ run_freshtomato() {
     done
 
     if [ "$IMG_COUNT" -ne 1 ] || [ -z "$IMG_FILE" ] || [ ! -s "$IMG_FILE" ]; then
-        log_msg "ERROR: Expected exactly 1 .trx/.bin image inside $ZIP_NAME, found $IMG_COUNT. Aborting."
+        log_msg "ERROR: Expected exactly 1 .trx/.bin image inside $ZIP_BASE, found $IMG_COUNT. Aborting."
         exit 1
     fi
+
 
     # --------------------------------------------------------------------------
     # STEP 4D: Validate TRX Header, Backup NVRAM/CFE, Stop Services & Flash MTD
