@@ -724,8 +724,32 @@ run_freshtomato() {
 
     CUR_VER=$(RAW_OS="$OS_VER" awk 'BEGIN { s = ENVIRON["RAW_OS"]; if (match(s, /20[0-9][0-9]\.[0-9]+/)) print substr(s, RSTART, RLENGTH) }')
     [ -z "$CUR_VER" ] && CUR_VER=$(printf '%s\n' "$OS_VER" | awk '{print $1}')
-    SDK_TYPE=$(RAW_OS="$OS_VER" awk 'BEGIN { s = ENVIRON["RAW_OS"]; if (match(s, /(K26|ARM)[A-Za-z0-9_-]*/)) print substr(s, RSTART, RLENGTH) }')
-    [ -z "$SDK_TYPE" ] && SDK_TYPE=$(printf '%s\n' "$OS_VER" | awk '{print $2}')
+    SDK_RAW=$(RAW_OS="$OS_VER" awk 'BEGIN { s = ENVIRON["RAW_OS"]; if (match(s, /(K26|ARM)[A-Za-z0-9_-]*/)) print substr(s, RSTART, RLENGTH) }')
+    [ -z "$SDK_RAW" ] && SDK_RAW=$(printf '%s\n' "$OS_VER" | awk '{print $2}')
+
+    SDK_UP=$(printf '%s\n' "$SDK_RAW" | tr 'a-z' 'A-Z')
+    case "$SDK_UP" in
+        *ARM*)
+            FT_BRANCH="freshtomato-arm"
+            SDK_TYPE="$SDK_RAW"
+            ;;
+        *RT-AC*|*_RTAC*|*RTAC*)
+            FT_BRANCH="freshtomato-mips"
+            SDK_TYPE="K26RT-AC"
+            ;;
+        *RT-N*|*_RTN*|*RTN*)
+            FT_BRANCH="freshtomato-mips"
+            SDK_TYPE="K26RT-N"
+            ;;
+        *K26*)
+            FT_BRANCH="freshtomato-mips"
+            SDK_TYPE="K26"
+            ;;
+        *)
+            log_msg "ERROR: Unrecognized SDK '$SDK_RAW'. Only freshtomato-arm and freshtomato-mips are supported."
+            exit 1
+            ;;
+    esac
 
     VARIANT=$(RAW_OS="$OS_VER" awk 'BEGIN {
         n = split(ENVIRON["RAW_OS"], a, " ")
@@ -737,15 +761,6 @@ run_freshtomato() {
         print a[n]
     }')
     VARIANT_BASE=$(RAW_VAR="$VARIANT" awk 'BEGIN { v = ENVIRON["RAW_VAR"]; sub(/-(64K|128K|256K)$/, "", v); print v }')
-
-    case "$SDK_TYPE" in
-        *ARM*) FT_BRANCH="freshtomato-arm" ;;
-        *K26*) FT_BRANCH="freshtomato-mips" ;;
-        *)
-            log_msg "ERROR: Unrecognized SDK '$SDK_TYPE'. Only freshtomato-arm and freshtomato-mips are supported."
-            exit 1
-            ;;
-    esac
 
     BRANCH_URL="https://${FT_DOMAIN}/downloads/${FT_BRANCH}"
     YEAR_HTML="$WORK_DIR/ft_years.html"
@@ -807,7 +822,12 @@ run_freshtomato() {
 
     log_msg "Update available: $CUR_VER -> $LATEST_VER ($FT_BRANCH / $SDK_TYPE / $MODEL_NAME / $VARIANT)"
 
-    VER_URL="$YEAR_URL/$LATEST_VER"
+    if [ "$FT_BRANCH" = "freshtomato-mips" ]; then
+        VER_URL="$YEAR_URL/$LATEST_VER/$SDK_TYPE"
+    else
+        VER_URL="$YEAR_URL/$LATEST_VER"
+    fi
+
     VER_HTML="$WORK_DIR/ft_ver.html"
     fetch_url "$VER_URL/" "$VER_HTML" || { log_msg "ERROR: Failed to list $VER_URL/."; exit 1; }
 
@@ -818,6 +838,24 @@ run_freshtomato() {
             line=substr(line, RSTART+RLENGTH)
         }
     }' "$VER_HTML" | sort -u)
+
+    if [ "$SDK_TYPE" = "K26RT-N" ]; then
+        ASUS_SUB="Asus%20RT-Nxx%20%26%20CO"
+        ASUS_HTML="$WORK_DIR/ft_ver_asus.html"
+        if fetch_url "$VER_URL/$ASUS_SUB/" "$ASUS_HTML"; then
+            ASUS_ZIPS=$(awk -v subp="$ASUS_SUB" '{
+                line=$0
+                while (match(line, /freshtomato-[^"<> ]+\.zip/)) {
+                    print subp "/" substr(line, RSTART, RLENGTH)
+                    line=substr(line, RSTART+RLENGTH)
+                }
+            }' "$ASUS_HTML" | sort -u)
+            if [ -n "$ASUS_ZIPS" ]; then
+                FT_ZIPS=$(printf '%s\n%s\n' "$FT_ZIPS" "$ASUS_ZIPS" | awk 'NF' | sort -u)
+            fi
+        fi
+    fi
+
     # --------------------------------------------------------------------------
     # STEP 4C: Match Model Archive, Verify Hash & Extract .trx / .bin Payload
     # --------------------------------------------------------------------------
