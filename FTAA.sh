@@ -574,27 +574,36 @@ run_tomato64() {
         fi
     fi
 
+    ARCH_CANDS="${SUB_ARCH:-any}"
+    [ "$SUB_ARCH" = "x86_64_v2" ] && ARCH_CANDS="x86_64_v2 x86_64_v1"
+
     FW_NAME=""
-    for F in $T64_FILES; do
-        F_LO=$(printf '%s\n' "$F" | tr 'A-Z' 'a-z')
-        case "$F_LO" in
-            *-update.tzst)
-                if [ "$SUB_ARCH" = "x86_64_v2" ]; then
-                    case "$F_LO" in *x86_64_v2*) ;; *) continue ;; esac
-                elif [ "$SUB_ARCH" = "x86_64_v1" ]; then
-                    case "$F_LO" in *x86_64_v2*) continue ;; esac
-                fi
-                if [ "$BOOT_FILTER" = "uefi" ]; then
-                    case "$F_LO" in *uefi*) FW_NAME="$F"; break ;; esac
-                elif [ "$BOOT_FILTER" = "bios" ]; then
-                    case "$F_LO" in *uefi*) continue ;; *) FW_NAME="$F"; break ;; esac
-                else
-                    FW_NAME="$F"; break
-                fi
-                ;;
-        esac
+    for A_CAND in $ARCH_CANDS; do
+        for F in $T64_FILES; do
+            F_LO=$(printf '%s\n' "$F" | tr 'A-Z' 'a-z')
+            case "$F_LO" in
+                *-update.tzst)
+                    if [ "$A_CAND" = "x86_64_v2" ]; then
+                        case "$F_LO" in *x86_64_v2*) ;; *) continue ;; esac
+                    elif [ "$A_CAND" = "x86_64_v1" ]; then
+                        case "$F_LO" in *x86_64_v2*) continue ;; esac
+                    fi
+                    if [ "$BOOT_FILTER" = "uefi" ]; then
+                        case "$F_LO" in *uefi*) FW_NAME="$F"; break ;; esac
+                    elif [ "$BOOT_FILTER" = "bios" ]; then
+                        case "$F_LO" in *uefi*) continue ;; *) FW_NAME="$F"; break ;; esac
+                    else
+                        FW_NAME="$F"; break
+                    fi
+                    ;;
+            esac
+        done
+        [ -n "$FW_NAME" ] && break
     done
-    [ -z "$FW_NAME" ] && FW_NAME=$(printf '%s\n' "$T64_FILES" | awk 'index($0, "-update.tzst") {print; exit}')
+
+    if [ -z "$FW_NAME" ] && [ -z "$BOOT_FILTER" ]; then
+        FW_NAME=$(printf '%s\n' "$T64_FILES" | awk 'index($0, "-update.tzst") {print; exit}')
+    fi
     [ -z "$FW_NAME" ] && FW_NAME=$(printf '%s\n' "$T64_FILES" | awk 'index($0, "sysupgrade") && /\.trx$/ {print; exit}')
     [ -z "$FW_NAME" ] && FW_NAME=$(printf '%s\n' "$T64_FILES" | awk '/\.trx$/ {print; exit}')
     [ -z "$FW_NAME" ] && FW_NAME=$(printf '%s\n' "$T64_FILES" | awk '/\.bin$/ {print; exit}')
@@ -603,6 +612,7 @@ run_tomato64() {
         log_msg "ERROR: No valid sysupgrade .tzst / .trx / .bin payload found in $BUILD_URL/."
         exit 1
     fi
+
     # --- [4A3] Checksum, Payload Integrity, Backup & Native Upgrade ---
     FW_FILE="$WORK_DIR/$FW_NAME"
     fetch_url "$BUILD_URL/$FW_NAME" "$FW_FILE" || { log_msg "ERROR: Failed to download $BUILD_URL/$FW_NAME."; exit 1; }
