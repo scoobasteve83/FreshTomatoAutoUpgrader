@@ -650,9 +650,18 @@ run_tomato64() {
         ' "$WORK_DIR/fw.sha256" | tr 'A-Z' 'a-z')
     fi
 
-    ACTUAL_SHA=$(sha256sum "$FW_FILE" | awk '{print $1}' | tr 'A-Z' 'a-z')
-    if [ -z "$EXPECTED_SHA" ] || [ "$EXPECTED_SHA" != "$ACTUAL_SHA" ]; then
-        log_msg "ERROR: SHA256 verification failed! Expected '${EXPECTED_SHA:-missing}', got '$ACTUAL_SHA'. Aborting."
+    ACTUAL_SHA=""
+    if command -v sha256sum >/dev/null 2>&1; then
+        ACTUAL_SHA=$(sha256sum "$FW_FILE" 2>/dev/null | awk '{print $1}' | tr 'A-Z' 'a-z')
+    elif command -v busybox >/dev/null 2>&1; then
+        ACTUAL_SHA=$(busybox sha256sum "$FW_FILE" 2>/dev/null | awk '{print $1}' | tr 'A-Z' 'a-z')
+    fi
+    if [ -z "$ACTUAL_SHA" ] && command -v openssl >/dev/null 2>&1; then
+        ACTUAL_SHA=$(openssl dgst -sha256 "$FW_FILE" 2>/dev/null | awk '{print $NF}' | tr 'A-Z' 'a-z')
+    fi
+
+    if [ -z "$EXPECTED_SHA" ] || [ -z "$ACTUAL_SHA" ] || [ "$EXPECTED_SHA" != "$ACTUAL_SHA" ]; then
+        log_msg "ERROR: SHA256 verification failed! Expected '${EXPECTED_SHA:-missing}', got '${ACTUAL_SHA:-missing}'. Aborting."
         exit 1
     fi
 
@@ -734,6 +743,7 @@ run_tomato64() {
         fi
     fi
 }
+
 # ------------------------------------------------------------------------------
 # STEP 4B: FreshTomato Pipeline (STRICTLY freshtomato-arm OR freshtomato-mips)
 # ------------------------------------------------------------------------------
