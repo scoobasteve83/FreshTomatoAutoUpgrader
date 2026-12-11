@@ -927,28 +927,32 @@ run_freshtomato() {
         NVRAM_TOK=$(RAW_OS="$OS_VER" awk 'BEGIN { s = ENVIRON["RAW_OS"]; if (match(s, /MIPSR[12]-[0-9]+K/)) { t=substr(s, RSTART+7, RLENGTH-7); print "-NVRAM" t "-" } }')
         N_LO=$(printf '%s\n' "$NVRAM_TOK" | tr 'A-Z' 'a-z')
 
-        WANT_USB=0
-        case "$(printf '%s\n' "$OS_VER" | tr 'A-Z' 'a-z')" in
-            *usb*) WANT_USB=1 ;;
-        esac
+        if [ -n "$N_LO" ]; then
+            WANT_USB=0
+            case "$(printf '%s\n' "$OS_VER" | tr 'A-Z' 'a-z')" in
+                *usb*) WANT_USB=1 ;;
+            esac
 
-        for V_CAND in $VAR_CANDS; do
-            V_LO=$(printf '%s\n' "$V_CAND" | tr 'A-Z' 'a-z')
-            for Z in $FT_ZIPS; do
-                ZB_LO=$(printf '%s\n' "${Z##*/}" | tr 'A-Z' 'a-z')
-                case "$ZB_LO" in
-                    *"${S_LO}"*"${N_LO}"*"-${V_LO}-"*|*"${S_LO}"*"${N_LO}"*"-${V_LO}.zip")
-                        case "$ZB_LO" in
-                            *-usb-*) [ "$WANT_USB" -eq 1 ] || continue ;;
-                            *)       [ "$WANT_USB" -eq 0 ] || continue ;;
-                        esac
-                        ZIP_NAME="$Z"
-                        break
-                        ;;
-                esac
+            for V_CAND in $VAR_CANDS; do
+                V_LO=$(printf '%s\n' "$V_CAND" | tr 'A-Z' 'a-z')
+                for Z in $FT_ZIPS; do
+                    ZB_LO=$(printf '%s\n' "${Z##*/}" | tr 'A-Z' 'a-z')
+                    case "$ZB_LO" in
+                        *"${S_LO}"*"${N_LO}"*"-${V_LO}-"*|*"${S_LO}"*"${N_LO}"*"-${V_LO}.zip")
+                            case "$ZB_LO" in
+                                *-usb-*) [ "$WANT_USB" -eq 1 ] || continue ;;
+                                *)       [ "$WANT_USB" -eq 0 ] || continue ;;
+                            esac
+                            ZIP_NAME="$Z"
+                            break
+                            ;;
+                    esac
+                done
+                [ -n "$ZIP_NAME" ] && break
             done
-            [ -n "$ZIP_NAME" ] && break
-        done
+        else
+            log_msg "INFO: Skipping generic MIPS fallback; no MIPSR1/2 NVRAM size token in '$OS_VER'."
+        fi
     fi
 
     if [ -z "$ZIP_NAME" ]; then
@@ -1016,7 +1020,6 @@ run_freshtomato() {
         log_msg "ERROR: Expected exactly 1 .trx/.bin image inside $ZIP_BASE, found $IMG_COUNT. Aborting."
         exit 1
     fi
-
 
     # --------------------------------------------------------------------------
     # STEP 4D: Validate TRX Header, Backup NVRAM/CFE, Stop Services & Flash MTD
