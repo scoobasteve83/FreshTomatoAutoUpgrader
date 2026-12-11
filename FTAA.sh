@@ -840,14 +840,13 @@ run_freshtomato() {
         print $0;
     }')
     M_UNDERSCORE=$(printf '%s\n' "$MODEL_BASE" | sed 's/[ \t][ \t]*/_/g')
+    M_HYPHEN=$(printf '%s\n' "$MODEL_BASE" | sed 's/[ \t][ \t]*/-/g')
     M_NOSPACE=$(printf '%s\n' "$MODEL_BASE" | tr -d ' \t')
     M_ALNUM=$(printf '%s\n' "$MODEL_BASE" | tr -cd 'A-Za-z0-9')
-    M_FIRST=$(printf '%s\n' "$MODEL_BASE" | awk '{print $1}' | tr -cd 'A-Za-z0-9')
-    M_LAST=$(printf '%s\n' "$MODEL_BASE" | awk '{print $NF}' | tr -cd 'A-Za-z0-9')
 
     ZIP_NAME=""
     for V_CAND in $VAR_CANDS; do
-        for M_CAND in "$M_UNDERSCORE" "$M_NOSPACE" "$M_ALNUM" "$M_FIRST" "$M_LAST"; do
+        for M_CAND in "$M_UNDERSCORE" "$M_HYPHEN" "$M_NOSPACE" "$M_ALNUM"; do
             case "$M_CAND" in
                 ???*) ;;
                 *) continue ;;
@@ -869,7 +868,7 @@ run_freshtomato() {
                 for Z in $FT_ZIPS; do
                     Z_LO=$(printf '%s\n' "$Z" | tr 'A-Z' 'a-z')
                     case "$Z_LO" in
-                        *"-${M_LO}-"*"-${S_LO}-"*"-${V_LO}-"*|*"-${M_LO}-"*"-${S_LO}-"*"-${V_LO}.zip")
+                        "freshtomato-${M_LO}-${S_LO}-"*"-${V_LO}-"*|"freshtomato-${M_LO}-${S_LO}-"*"-${V_LO}.zip")
                             ZIP_NAME="$Z"
                             break
                             ;;
@@ -942,27 +941,24 @@ run_freshtomato() {
     mkdir -p "$WORK_DIR/extracted"
     unzip -o "$ZIP_PATH" -d "$WORK_DIR/extracted" >/dev/null || { log_msg "ERROR: Failed to unzip $ZIP_NAME."; exit 1; }
 
-    EXTRACTED_LIST=$(find "$WORK_DIR/extracted" -type f | awk 'index($0, "/__MACOSX/") == 0 && $0 !~ /\/\.[^\/]+$/')
+    EXTRACTED_LIST=$(find "$WORK_DIR/extracted" -type f | awk 'index($0, "/__MACOSX/") == 0 && $0 !~ /\/\.[^\/]+$/' | sort)
+    IMG_COUNT=0
     IMG_FILE=""
     for E_F in $EXTRACTED_LIST; do
         E_LO=$(printf '%s\n' "$E_F" | tr 'A-Z' 'a-z')
         case "$E_LO" in
-            *.trx) IMG_FILE="$E_F"; break ;;
+            *.trx|*.bin)
+                IMG_COUNT=$((IMG_COUNT + 1))
+                IMG_FILE="$E_F"
+                ;;
         esac
     done
-    if [ -z "$IMG_FILE" ]; then
-        for E_F in $EXTRACTED_LIST; do
-            E_LO=$(printf '%s\n' "$E_F" | tr 'A-Z' 'a-z')
-            case "$E_LO" in
-                *.bin) IMG_FILE="$E_F"; break ;;
-            esac
-        done
-    fi
 
-    if [ -z "$IMG_FILE" ] || [ ! -s "$IMG_FILE" ]; then
-        log_msg "ERROR: No valid non-empty .trx or .bin image found inside unzipped archive."
+    if [ "$IMG_COUNT" -ne 1 ] || [ -z "$IMG_FILE" ] || [ ! -s "$IMG_FILE" ]; then
+        log_msg "ERROR: Expected exactly 1 .trx/.bin image inside $ZIP_NAME, found $IMG_COUNT. Aborting."
         exit 1
     fi
+
     # --------------------------------------------------------------------------
     # STEP 4D: Validate TRX Header, Backup NVRAM/CFE, Stop Services & Flash MTD
     # --------------------------------------------------------------------------
