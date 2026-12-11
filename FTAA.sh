@@ -1032,7 +1032,14 @@ run_freshtomato() {
             nvram set os_version_last="$CUR_VER" 2>/dev/null || true
             nvram set action_service="upgrade-start" 2>/dev/null || true
             kill -s SIGUSR1 1 2>/dev/null || kill -USR1 1 2>/dev/null || true
-            C_WAIT=15
+
+            C_WAIT=10
+            while [ "$(nvram get g_upgrade 2>/dev/null)" = "0" ] && [ "$C_WAIT" -gt 0 ]; do
+                C_WAIT=$((C_WAIT - 1))
+                sleep 1
+            done
+
+            C_WAIT=60
             while [ -n "$(nvram get action_service 2>/dev/null)" ] && [ "$C_WAIT" -gt 0 ]; do
                 C_WAIT=$((C_WAIT - 1))
                 sleep 1
@@ -1045,17 +1052,23 @@ run_freshtomato() {
         fi
 
         log_msg "Flashing extracted image $IMG_FILE to MTD '$MTD_TARGET' via $FLASH_BIN ($MTD_STYLE)..."
+        MTD_ERR="$WORK_DIR/mtd_write.err"
+        : > "$MTD_ERR"
         FLASH_OK=0
         (
             trap '' INT TERM HUP PIPE QUIT 2>/dev/null || true
             if [ "$MTD_STYLE" = "flagged_w" ]; then
-                "$FLASH_BIN" -w -i "$IMG_FILE" -d "$MTD_TARGET"
+                "$FLASH_BIN" -w -i "$IMG_FILE" -d "$MTD_TARGET" 2>"$MTD_ERR"
             elif [ "$MTD_STYLE" = "flagged" ]; then
-                "$FLASH_BIN" -i "$IMG_FILE" -d "$MTD_TARGET"
+                "$FLASH_BIN" -i "$IMG_FILE" -d "$MTD_TARGET" 2>"$MTD_ERR"
             else
-                "$FLASH_BIN" "$IMG_FILE" "$MTD_TARGET"
+                "$FLASH_BIN" "$IMG_FILE" "$MTD_TARGET" 2>"$MTD_ERR"
             fi
         ) && FLASH_OK=1
+
+        if [ -s "$MTD_ERR" ]; then
+            log_msg "mtd-write stderr: $(cat "$MTD_ERR" 2>/dev/null)"
+        fi
 
         if [ "$FLASH_OK" -eq 1 ]; then
             log_msg "Flash write completed successfully. Rebooting in 5 seconds..."
@@ -1069,6 +1082,7 @@ run_freshtomato() {
         fi
     fi
 }
+
 
 # ------------------------------------------------------------------------------
 # STEP 5: Execute Selected Pipeline
