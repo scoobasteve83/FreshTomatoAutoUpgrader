@@ -28,7 +28,6 @@ log_msg() {
     fi
     printf '[%s] %s\n' "$LOG_TAG" "$LOG_MSG_TEXT"
 }
-
 # ------------------------------------------------------------------------------
 # STEP 1: Dynamic External Storage Discovery via /proc/mounts (Excludes /jffs)
 # ------------------------------------------------------------------------------
@@ -44,7 +43,16 @@ while read -r DEV RAW_MNT FSTYPE OPTS REST; do
     case "$MNT" in
         /tmp/mnt/*|/mnt/*|/media/*|/opt)
             [ -d "$MNT" ] || continue
-            AVAIL=$(df -k "$MNT" 2>/dev/null | awk 'END { if (NF >= 4) print $(NF-2) }')
+            AVAIL=$(df -Pk "$MNT" 2>/dev/null | awk '
+                END {
+                    for (i = 1; i <= NF; i++) {
+                        if ($i ~ /^[0-9]+%$/ && i >= 2) {
+                            print $(i - 1)
+                            exit
+                        }
+                    }
+                }
+            ')
             case "$AVAIL" in
                 ''|*[!0-9]*) continue ;;
             esac
@@ -128,6 +136,7 @@ trap cleanup EXIT
 rm -rf "$WORK_DIR"
 mkdir -p "$WORK_DIR" "$BACKUP_DIR" || { log_msg "ERROR: Failed to create directories on $BEST_MNT."; exit 1; }
 log_msg "Workspace initialized: $WORK_DIR (${BEST_FREE}KB free) | Syslog source: ${SYS_LOG_SRC:-logread/ring-buffer} | USB log: ${LOG_FILE:-disabled}"
+
 # ------------------------------------------------------------------------------
 # STEP 2: Resilient DNS & HTTPS Helpers
 # ------------------------------------------------------------------------------
